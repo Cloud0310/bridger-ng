@@ -23,8 +23,6 @@ core = static_library('control',
   'src/config/config.c', 'src/config/ubus.c',
   'src/bridge/device.c', 'src/bridge/fdb.c', 'src/bridge/flow.c',
   'src/net/netlink.c', 'src/net/hooks.c', 'src/net/bpf.c', 'src/net/offload.c',
-  'src/mat/instance.c', 'src/mat/path.c', 'src/mat/state.c',
-  'src/mat/neigh.c', 'src/mat/dhcp.c',
   dependencies: deps)
 executable('bridger-ng', 'src/main.c', dependencies: deps, link_with: core,
   install: true, install_dir: get_option('sbindir'))
@@ -42,10 +40,7 @@ if get_option('bpf_includes').length() != 0
     bpf_args += ['-isystem', path]
   endforeach
 endif
-objects = []
-foreach name, src : {'bridger-ng-bpf': 'bpf/forward.c', 'bridger-ng-mat-bpf': 'bpf/mat.c'}
-  objects += custom_target(name, input: src, output: name + '.o',
-    depfile: name + '.d',
-    command: [clang, bpf_args, '-MMD', '-MF', '@DEPFILE@', '-c', '@INPUT@', '-o', '@OUTPUT@'],
-    install: true, install_dir: '/lib/bpf')
-endforeach
+custom_target('bridger-ng-bpf', input: 'bpf/forward.c', output: 'bridger-ng-bpf.o',
+  depfile: 'bridger-ng-bpf.d',
+  command: [clang, bpf_args, '-MMD', '-MF', '@DEPFILE@', '-c', '@INPUT@', '-o', '@OUTPUT@'],
+  install: true, install_dir: '/lib/bpf')

@@ -52,8 +52,7 @@ static struct device *path(const struct decision *d, bool user_port) {
 
   struct device *br = device_resolve(d->bridge);
   struct device *in = device_resolve(d->src), *out = device_resolve(d->dst);
-  if (!br || !in || !out || in->fixed || out->fixed ||
-      mat_station_for(in) || mat_station_for(out))
+  if (!br || !in || !out || in->fixed || out->fixed)
     return NULL;
 
   if (in->dsa && !user_port) {

@@ -26,7 +26,6 @@ static int take_ownership(void) {
 static void shutdown_paths(void) {
   stopping = true;
   flow_flush();
-  bridger_mat_stop();
   hooks_stop();
 
   /* Keep sockets, object fds and dependency identities valid until outstanding

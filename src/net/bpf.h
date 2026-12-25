@@ -9,7 +9,7 @@ int bpf_load_fds(const char *path, const struct bpf_resource *resources,
                  int *fds, size_t count);
 void bpf_close_fds(int *fds, size_t count);
 
-/* An already absent flow, policy or MAT entry is retired. */
+/* An already absent flow or policy is retired. */
 static inline int bpf_delete_key(int fd, const void *key) {
   int err = bpf_map_delete_elem(fd, key);
 

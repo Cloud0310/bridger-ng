@@ -4,8 +4,7 @@
 #include <linux/bpf.h>
 
 /* The record is also the LRU key. Only the CPU that claims this interval
- * reports it. Even a full ring leaves a finite deadline; new traffic retries.
- * Use the caller's clock units (ns for forwarding, ms for MAT activity). */
+ * reports it. Even a full ring leaves a finite deadline; new traffic retries. */
 static __always_inline void notify(void *map, void *ring, void *record,
                                    __u32 size, __u64 now, __u64 interval) {
   __u64 next = now + interval;

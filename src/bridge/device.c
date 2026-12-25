@@ -228,7 +228,6 @@ static void refresh_filters(void) {
     if (!d->refresh)
       continue;
     update_filters(d);
-    bridger_mat_device_update(d);
   }
 }
 
@@ -240,8 +239,6 @@ static void remove_device(struct device *d) {
     invalidate_lower(vlan_demux_lower(d));
     flow_invalidate(d->id);
   }
-  if (!stopping)
-    bridger_mat_device_free(d);
   bpf_device(d, true);
   hooks_device(d, true);
   free(d->vlans);
@@ -299,8 +296,7 @@ void topology_ready(void) {
     if (!devices[i].seen)
       remove_device(&devices[i]);
   /* Even identical ifindex/name/MAC can hide a missed delete and create.
-   * Publish fresh identities together, then let hooks and MAT reconcile.
-   * Interrupted dumps never tear down live guards or restart MAT. */
+   * Publish fresh identities together before reconciling hooks. */
   for (size_t i = 0; i < count; i++)
     devices[i].id.generation = next_generation();
   /* topology_begin() already flushed all decisions. */
@@ -764,8 +760,6 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     if (new_lower && new_lower != old_lower)
       invalidate_lower(new_lower);
   }
-  if (rename)
-    bridger_mat_device_free(d);
   if (added) {
     hooks_device(d, false);
     apply_link(d, LINK_ADDED);

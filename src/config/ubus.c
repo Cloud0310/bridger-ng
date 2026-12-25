@@ -95,67 +95,29 @@ static int set_group(struct ubus_context *ctx, struct ubus_object *obj,
       config_set_blacklist(blobmsg_get_string(f[GROUP]), f[DEVICES]));
 }
 
-static bool decode_client(struct blob_attr *msg, struct client_bridge *client) {
-  enum { PORT, BRIDGE };
-  static const struct blobmsg_policy fields[] = {
-      [PORT] = {"port", BLOBMSG_TYPE_STRING},
-      [BRIDGE] = {"bridge", BLOBMSG_TYPE_STRING},
-  };
-  struct blob_attr *f[ARRAY_SIZE(fields)];
-
-  if (!decode(msg, fields, ARRAY_SIZE(f), f))
-    return false;
-
-  /* Only an empty table requests deletion. */
-  if (!f[PORT])
-    return !f[BRIDGE];
-
-  client->port = blobmsg_get_string(f[PORT]);
-  client->bridge = f[BRIDGE] ? blobmsg_get_string(f[BRIDGE]) : "";
-  return true;
-}
-
-enum { NAME, REDIRECT, CLIENT };
+enum { NAME, REDIRECT };
 static const struct blobmsg_policy port_fields[] = {
     [NAME] = {"name", BLOBMSG_TYPE_STRING},
     [REDIRECT] = {"redirect", BLOBMSG_TYPE_STRING},
-    [CLIENT] = {"client_bridge", BLOBMSG_TYPE_TABLE},
 };
 
 static int set_port(struct ubus_context *ctx, struct ubus_object *obj,
                     struct ubus_request_data *req, const char *method,
                     struct blob_attr *msg) {
   struct blob_attr *f[ARRAY_SIZE(port_fields)];
-  struct client_bridge client = {};
 
-  if (!decode(msg, port_fields, ARRAY_SIZE(f), f) || !f[NAME] ||
-      (f[CLIENT] && !decode_client(f[CLIENT], &client)))
+  if (!decode(msg, port_fields, ARRAY_SIZE(f), f) || !f[NAME])
     return UBUS_STATUS_INVALID_ARGUMENT;
 
-  return reply_status(config_set_device(blobmsg_get_string(f[NAME]),
-                                        blobmsg_get_string(f[REDIRECT]),
-                                        f[CLIENT] ? &client : NULL));
-}
-
-static int mat_status(struct ubus_context *ctx, struct ubus_object *obj,
-                      struct ubus_request_data *req, const char *method,
-                      struct blob_attr *msg) {
-  struct blob_buf out = {};
-  int status;
-
-  if (blob_buf_init(&out, 0))
-    return UBUS_STATUS_NO_MEMORY;
-  bridger_mat_status(&out);
-  status = ubus_send_reply(ctx, req, out.head);
-  blob_buf_free(&out);
-  return status;
+  return reply_status(
+      config_set_device(blobmsg_get_string(f[NAME]),
+                        f[REDIRECT] ? blobmsg_get_string(f[REDIRECT]) : NULL));
 }
 
 static const struct ubus_method methods[] = {
     UBUS_METHOD_NOARG("reload", reload),
     UBUS_METHOD("set_blacklist", set_group, group_fields),
     UBUS_METHOD("set_device_config", set_port, port_fields),
-    UBUS_METHOD_NOARG("mat_status", mat_status),
 };
 
 static void connected(struct ubus_context *ctx) {

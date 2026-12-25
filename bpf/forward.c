@@ -1,4 +1,3 @@
-#include "downlink.h"
 #include "flow-abi.h"
 #include "notify.h"
 #include <bpf/bpf_endian.h>
@@ -214,11 +213,6 @@ int br_fixed_out(struct __sk_buff *skb) {
   void *end = (void *)(long)skb->data_end;
   if ((void *)(eth + 1) > end)
     return TC_ACT_SHOT;
-
-  /* This private envelope is STA -> TAP reader, not a bridge egress.
-   * After translation the restored frame still traverses our ingress guard. */
-  if (mat_downlink(skb, eth, end, p->mat_sta))
-    return TC_ACT_UNSPEC;
 
   /* Routed packets can retain the incoming interface. Do not let
    * a flooded frame through just because it claims the bridge MAC. */

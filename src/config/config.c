@@ -205,38 +205,15 @@ const char *config_upstream(const char *name) {
   return i < n_redirects ? redirects[i].upstream : NULL;
 }
 
-int config_set_device(const char *name, const char *redirect,
-                      const struct client_bridge *client) {
-  size_t i;
-
+int config_set_device(const char *name, const char *redirect) {
   if (!valid_ifname(name) ||
       (redirect && (!valid_ifname(redirect) || !strcmp(name, redirect))))
     return -EINVAL;
 
-  /* Check policy capacity before MAT. Nothing may fail after MAT succeeds. */
-  i = redirect_index(name);
+  size_t i = redirect_index(name);
   if (redirect && i == ARRAY_SIZE(redirects))
     return -ENOSPC;
 
-  if (client && client->port) {
-    const char *port = client->port, *bridge = client->bridge;
-
-    /* MAT binds literal names. TUNSETIFF may expand a %d template. */
-    if (!valid_ifname(port) || !strcmp(port, name) || strchr(name, '%') ||
-        strchr(port, '%'))
-      return -EINVAL;
-    if (*bridge && (!valid_ifname(bridge) || strchr(bridge, '%') ||
-                    !strcmp(bridge, name) || !strcmp(bridge, port)))
-      return -EINVAL;
-    int err = bridger_mat_set(name, port, bridge);
-    if (err)
-      return err;
-  } else if (client) {
-    bridger_mat_delete(name);
-  }
-
-  /* MAT owns its TAP lifetime; link events publish the new proxy.
-   * Name alone clears the redirect; a MAT-only request leaves it intact. */
   if (redirect) {
     if (i == n_redirects) {
       strcpy(redirects[i].name, name);
@@ -246,7 +223,7 @@ int config_set_device(const char *name, const char *redirect,
     }
     strcpy(redirects[i].upstream, redirect);
   } else {
-    if (client || i == n_redirects)
+    if (i == n_redirects)
       return 0;
     redirects[i] = redirects[--n_redirects];
   }

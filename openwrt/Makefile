@@ -21,7 +21,7 @@ define Package/bridger-ng
   CONFLICTS:=bridger
   DEPENDS:=+libbpf +libubox +libubus +libuci +libnl-tiny \
 	+DEBUG:libasan +DEBUG:liblsan \
-	+kmod-sched-core +kmod-sched-flower +kmod-sched-bpf +kmod-tun $(BPF_DEPENDS)
+	+kmod-sched-core +kmod-sched-flower +kmod-sched-bpf $(BPF_DEPENDS)
 endef
 
 define Package/bridger-ng/conffiles
@@ -39,7 +39,7 @@ MESON_ARGS += \
 define Package/bridger-ng/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/lib/bpf $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/bridger-ng $(1)/usr/sbin/
-	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/lib/bpf/bridger-ng*-bpf.o $(1)/lib/bpf/
+	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/lib/bpf/bridger-ng-bpf.o $(1)/lib/bpf/
 	$(LLVM_STRIP) --strip-debug $(1)/lib/bpf/*.o
 	$(INSTALL_DATA) $(BRIDGER_SRC)/openwrt/files/bridger.conf $(1)/etc/config/bridger
 	$(INSTALL_BIN) $(BRIDGER_SRC)/openwrt/files/bridger.init $(1)/etc/init.d/bridger

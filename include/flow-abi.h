@@ -48,7 +48,7 @@ enum { POLICY_DENY, POLICY_LEARN, POLICY_UNTAG, POLICY_TAG };
 static_assert(8 % POLICY_BITS == 0 && POLICY_TAG <= POLICY_MASK);
 
 struct bridger_policy {
-  __u32 generation, upstream, bridge, bridge_generation, mat_sta;
+  __u32 generation, upstream, bridge, bridge_generation;
   __u8 bridge_mac[6];
   __u16 pvid;
   __u8 vlan_enabled;

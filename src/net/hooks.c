@@ -13,7 +13,7 @@
 #define EGRESS TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_EGRESS)
 
 static const uint32_t scan_parents[] = {INGRESS, EGRESS};
-enum { ISOLATION, UPSTREAM, MAT_EGRESS, MAT_INGRESS };
+enum { ISOLATION, UPSTREAM };
 
 static const struct {
   uint16_t priority;
@@ -22,8 +22,6 @@ static const struct {
     /* Establish isolation before redirecting any upstream frames. */
     [ISOLATION] = {BRIDGER_PRIO_POLICY, EGRESS},
     [UPSTREAM] = {BRIDGER_PRIO_POLICY, INGRESS},
-    [MAT_EGRESS] = {BRIDGER_PRIO_MAT, EGRESS},
-    [MAT_INGRESS] = {BRIDGER_PRIO_MAT, INGRESS},
     {BRIDGER_PRIO_BPF, INGRESS},
     {BRIDGER_PRIO_BPF, EGRESS},
 };
@@ -120,15 +118,6 @@ static int attach_point(unsigned prio, uint32_t parent) {
     if (points[i].priority == prio && points[i].parent == parent)
       return i;
   return -1;
-}
-
-/* The STA and TAP have independent completion streams. An ordinary
- * accelerator is optional; a required guard on either side is not. */
-bool hooks_mat_ready(const struct device *dev, bool ingress) {
-  struct port *p = get_port(dev->id.ifindex, false);
-
-  return p && same_dev(p->dev, dev->id) && redirect_ready(p) &&
-         confirmed(p, ingress ? MAT_INGRESS : MAT_EGRESS, true);
 }
 
 int bridger_nl_bpf_attach(int ifindex, int fd, unsigned prio, bool ingress) {
@@ -264,8 +253,6 @@ static bool observe(struct port *p, struct nlmsghdr *msg) {
 }
 
 static bool can_attach(const struct port *p, unsigned i) {
-  /* A TAP request can precede NEWLINK. Bind every install ACK to a
-   * generation that hooks_device() will discard on ifindex reuse. */
   if (!p->dev.generation)
     return false;
   if (i == ISOLATION)
@@ -463,7 +450,6 @@ static void run(struct uloop_timeout *t) {
       reconcile(p, now, false);
     }
   }
-  bridger_mat_reconcile();
 }
 
 void hooks_stop(void) {

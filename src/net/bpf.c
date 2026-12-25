@@ -144,7 +144,6 @@ static void make_policy(const struct device *dev, struct bridger_policy *p) {
   p->generation = dev->id.generation;
   p->bridge = br->id.ifindex;
   p->bridge_generation = br->id.generation;
-  p->mat_sta = mat_station_for(dev);
   memcpy(p->bridge_mac, br->addr, ETH_ALEN);
   if (!dev->up || !dev->port_forwarding || dev->locked)
     return;

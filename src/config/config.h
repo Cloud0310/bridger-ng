@@ -11,11 +11,6 @@ void bridger_ubus_init(void);
 void bridger_ubus_stop(void);
 
 // Internal config/ubus interface. Input names and lists are borrowed.
-struct client_bridge {
-  const char *port, *bridge;
-};
-
 int config_set_blacklist(const char *name, struct blob_attr *devices);
-int config_set_device(const char *name, const char *redirect,
-                      const struct client_bridge *client);
+int config_set_device(const char *name, const char *redirect);
 void config_free(void);

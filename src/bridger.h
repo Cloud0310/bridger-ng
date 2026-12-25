@@ -22,7 +22,6 @@
 #include "bridge/flow.h"
 #include "config/config.h"
 #include "flow-abi.h"
-#include "mat/mat.h"
 #include "net/bpf.h"
 #include "net/hooks.h"
 #include "net/netlink.h"
@@ -44,8 +43,6 @@ static inline uint64_t now_ms(void) {
 }
 
 #define BRIDGER_PROG_PATH "/lib/bpf/bridger-ng-bpf.o"
-#define BRIDGER_MAT_PROG_PATH "/lib/bpf/bridger-ng-mat-bpf.o"
 #define BRIDGER_PRIO_POLICY 0xba00
-#define BRIDGER_PRIO_MAT 0xba10
 #define BRIDGER_PRIO_BPF 0xbb00
 #define BRIDGER_PRIO_OFFLOAD 0xbb03
