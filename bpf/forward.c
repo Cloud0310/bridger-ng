@@ -81,8 +81,11 @@ static __always_inline bool parse(struct __sk_buff *skb, struct frame *f) {
     proto = vlan->inner;
   }
 
-  /* The flow key represents at most one 802.1Q tag. */
-  if (proto == bpf_htons(ETH_P_8021AD) || proto == bpf_htons(ETH_P_8021Q))
+  /* The key represents at most one 802.1Q tag. Separate checks avoid
+   * redundant 16-bit masks in the Clang 21 BPF fast path. */
+  if (proto == bpf_htons(ETH_P_8021AD))
+    return false;
+  if (proto == bpf_htons(ETH_P_8021Q))
     return false;
   if (bpf_ntohs(proto) < ETH_P_802_3_MIN || proto == bpf_htons(ETH_P_ARP) ||
       proto == bpf_htons(ETH_P_MRP) || proto == bpf_htons(ETH_P_CFM) ||
