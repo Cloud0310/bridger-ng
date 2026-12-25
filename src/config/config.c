@@ -80,7 +80,7 @@ static int read_base(struct uci_context *ctx, struct base_config *cfg) {
 
   int err = uci_load(ctx, "bridger", &pkg);
   if (err) {
-    uci_perror(ctx, "bridger");
+    uci_perror(ctx, "bridger-ng");
     return err == UCI_ERR_MEM ? -ENOMEM : -EINVAL;
   }
 

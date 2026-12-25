@@ -34,7 +34,8 @@ static void shutdown_paths(void) {
   uint64_t until = now_ms() + 4000;
   while (hooks_busy() || flow_busy() || offload_pending()) {
     if (now_ms() >= until) {
-      fprintf(stderr, "bridger: TC cleanup incomplete; reconcile on restart\n");
+      fprintf(stderr,
+              "bridger-ng: TC cleanup incomplete; reconcile on restart\n");
       break;
     }
     uloop_run_timeout(50);
@@ -57,18 +58,19 @@ int main(int argc, char **argv) {
 
   int err = config_load();
   if (err) {
-    fprintf(stderr, "bridger: cannot load configuration: %s\n", strerror(-err));
+    fprintf(stderr, "bridger-ng: cannot load configuration: %s\n",
+            strerror(-err));
     return EXIT_FAILURE;
   }
 
   int owner = take_ownership();
   if (owner < 0) {
-    fprintf(stderr, "bridger: single-writer socket: %s\n", strerror(-owner));
+    fprintf(stderr, "bridger-ng: single-writer socket: %s\n", strerror(-owner));
     config_free();
     return EXIT_FAILURE;
   }
   if (uloop_init()) {
-    perror("bridger: uloop");
+    perror("bridger-ng: uloop");
     close(owner);
     config_free();
     return EXIT_FAILURE;
@@ -85,7 +87,7 @@ int main(int argc, char **argv) {
   }
   bridger_bpf_stop();
   if (err)
-    fprintf(stderr, "bridger: startup failed: %s\n", strerror(-err));
+    fprintf(stderr, "bridger-ng: startup failed: %s\n", strerror(-err));
   uloop_done();
   config_free();
   close(owner);

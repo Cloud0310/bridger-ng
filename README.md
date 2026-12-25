@@ -26,7 +26,7 @@
 make -C sdk package/bridger/compile
 ```
 
-构建目标路径取决于配方所在目录，生成的包名为 `bridger-ng`。在其他 SDK 中，
+构建目标路径取决于配方所在目录，包名和可执行文件名均为 `bridger-ng`。在其他 SDK 中，
 可将 `bridger-ng/openwrt/` 软链接到 SDK 的 `package/bridger-ng`，或从该目录的
 Makefile 引入包配方。选择 `CONFIG_PACKAGE_bridger-ng`，不要同时安装 `bridger`。
 服务名、ubus 对象和 UCI 配置名仍为 `bridger`。
@@ -93,7 +93,7 @@ Linux 6.12 的 `RTM_DELTFILTER` 按位置删除，不支持原子身份核对。
 
 ## 服务接口
 
-- procd 直接启动 `/usr/sbin/bridger`。守护进程只接受调试开关 `-d`，通过 libuci
+- procd 直接启动 `/usr/sbin/bridger-ng`。守护进程只接受调试开关 `-d`，通过 libuci
   按包名读取 `bridger`。默认配置文件为 `/etc/config/bridger`；标准 UCI 运行时覆盖
   `/var/run/uci/bridger` 和 `/tmp/.uci/bridger` 中的未提交变更也会生效。
   最多一个 `config defaults` 节；省略该节或方向键时

@@ -43,8 +43,8 @@ static inline uint64_t now_ms(void) {
   return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-#define BRIDGER_PROG_PATH "/lib/bpf/bridger-bpf.o"
-#define BRIDGER_MAT_PROG_PATH "/lib/bpf/bridger-mat-bpf.o"
+#define BRIDGER_PROG_PATH "/lib/bpf/bridger-ng-bpf.o"
+#define BRIDGER_MAT_PROG_PATH "/lib/bpf/bridger-ng-mat-bpf.o"
 #define BRIDGER_PRIO_POLICY 0xba00
 #define BRIDGER_PRIO_MAT 0xba10
 #define BRIDGER_PRIO_BPF 0xbb00

@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=bridger-ng
 PKG_VERSION:=1.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-3.0-only
 PKG_LICENSE_FILES:=LICENSE
 BRIDGER_FILES:=$(addprefix $(BRIDGER_SRC)/,LICENSE meson.build meson.options src include bpf)
@@ -38,8 +38,8 @@ MESON_ARGS += \
 
 define Package/bridger-ng/install
 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/lib/bpf $(1)/usr/sbin
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/bridger $(1)/usr/sbin/
-	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/lib/bpf/bridger*-bpf.o $(1)/lib/bpf/
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/bridger-ng $(1)/usr/sbin/
+	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/lib/bpf/bridger-ng*-bpf.o $(1)/lib/bpf/
 	$(LLVM_STRIP) --strip-debug $(1)/lib/bpf/*.o
 	$(INSTALL_DATA) $(BRIDGER_SRC)/openwrt/files/bridger.conf $(1)/etc/config/bridger
 	$(INSTALL_BIN) $(BRIDGER_SRC)/openwrt/files/bridger.init $(1)/etc/init.d/bridger

@@ -1,4 +1,4 @@
-project('bridger', 'c', version: '1.0', meson_version: '>=1.3',
+project('bridger-ng', 'c', version: '1.0', meson_version: '>=1.3',
         default_options: ['c_std=c23', 'warning_level=1'])
 
 cc = meson.get_compiler('c')
@@ -26,7 +26,7 @@ core = static_library('control',
   'src/mat/instance.c', 'src/mat/path.c', 'src/mat/state.c',
   'src/mat/neigh.c', 'src/mat/dhcp.c',
   dependencies: deps)
-executable('bridger', 'src/main.c', dependencies: deps, link_with: core,
+executable('bridger-ng', 'src/main.c', dependencies: deps, link_with: core,
   install: true, install_dir: get_option('sbindir'))
 
 # Compile against exported Linux UAPI, not the kernel's private C headers.
@@ -43,7 +43,7 @@ if get_option('bpf_includes').length() != 0
   endforeach
 endif
 objects = []
-foreach name, src : {'bridger-bpf': 'bpf/forward.c', 'bridger-mat-bpf': 'bpf/mat.c'}
+foreach name, src : {'bridger-ng-bpf': 'bpf/forward.c', 'bridger-ng-mat-bpf': 'bpf/mat.c'}
   objects += custom_target(name, input: src, output: name + '.o',
     depfile: name + '.d',
     command: [clang, bpf_args, '-MMD', '-MF', '@DEPFILE@', '-c', '@INPUT@', '-o', '@OUTPUT@'],

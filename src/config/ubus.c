@@ -169,7 +169,7 @@ static void connected(struct ubus_context *ctx) {
   int err = ubus_add_object(ctx, &service);
 
   if (err)
-    fprintf(stderr, "bridger: ubus registration failed: %s\n",
+    fprintf(stderr, "bridger-ng: ubus registration failed: %s\n",
             ubus_strerror(err));
 }
 
