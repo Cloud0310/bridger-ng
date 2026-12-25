@@ -4,11 +4,12 @@
 
 struct mat;
 
+enum { MAT_CONFIG, MAT_BINDINGS, MAT_EVENTS, MAT_UP, MAT_DOWN, MAT_FDS };
+
 /* Private maps and ring per address domain. Closing the path retires its
  * queued records even if the next STA has the same ifindex. */
 struct mat_path {
-  struct bpf_object *obj;
-  int config, bindings;
+  int fds[MAT_FDS];
   struct ring_buffer *ring;
   struct uloop_fd reader;
 };

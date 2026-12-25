@@ -1,18 +1,82 @@
 #include "bridger.h"
+#include <fcntl.h>
 
-static struct bpf_object *object;
+enum {
+  FLOWS,
+  POLICIES,
+  LEARNING,
+  REPORTS,
+  BR_PORT,
+  BR_TX,
+  FIXED_IN,
+  FIXED_OUT
+};
+static const struct bpf_resource resources[] = {
+    [FLOWS] = {"offload_flows"},
+    [POLICIES] = {"policies"},
+    [LEARNING] = {"learning"},
+    [REPORTS] = {"reports"},
+    [BR_PORT] = {"br_port", .program = true},
+    [BR_TX] = {"br_tx", .program = true},
+    [FIXED_IN] = {"br_fixed_in", .program = true},
+    [FIXED_OUT] = {"br_fixed_out", .program = true},
+};
+static int fds[ARRAY_SIZE(resources)];
 static struct ring_buffer *ring;
 static struct uloop_fd reader;
-static int flows = -1, policies = -1;
-static int port_fd, tx_fd, fixed_in_fd, fixed_out_fd;
+
+void bpf_close_fds(int *fds, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    if (fds[i])
+      close(fds[i]);
+    fds[i] = 0;
+  }
+}
+
+int bpf_load_fds(const char *path, const struct bpf_resource *resources,
+                 int *fds, size_t count) {
+  struct bpf_object *obj = bpf_object__open_file(path, NULL);
+  if (!obj)
+    return -errno;
+
+  int err = bpf_object__load(obj);
+  for (size_t i = 0; !err && i < count; i++) {
+    const char *name = resources[i].name;
+    int fd;
+
+    if (resources[i].program) {
+      struct bpf_program *prog = bpf_object__find_program_by_name(obj, name);
+      fd = prog ? bpf_program__fd(prog) : -ENOENT;
+    } else {
+      fd = bpf_object__find_map_fd_by_name(obj, name);
+    }
+    if (fd < 0) {
+      err = fd;
+      break;
+    }
+
+    /* Keep ring maps and asynchronous TC installs alive after close.
+     * Reserve zero for empty slots even if stdin was closed. */
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0) {
+      err = -errno;
+      break;
+    }
+    fds[i] = copy;
+  }
+  bpf_object__close(obj);
+  if (err)
+    bpf_close_fds(fds, count);
+  return err;
+}
 
 int bpf_install(const struct bridger_flow_key *key,
                 const struct bridger_offload_flow *action) {
-  return bpf_map_update_elem(flows, key, action, BPF_ANY);
+  return bpf_map_update_elem(fds[FLOWS], key, action, BPF_ANY);
 }
 
 int bpf_remove(const struct bridger_flow_key *key) {
-  return bpf_delete_key(flows, key);
+  return bpf_delete_key(fds[FLOWS], key);
 }
 
 static int report(void *ctx, void *record, size_t length) {
@@ -28,11 +92,11 @@ static int learn_source(void *ctx, void *record, size_t length) {
 }
 
 static const struct {
-  const char *map;
+  unsigned map;
   ring_buffer_sample_fn cb;
 } reports[] = {
-    {"learning", learn_source},
-    {"reports", report},
+    {LEARNING, learn_source},
+    {REPORTS, report},
 };
 
 static void read_reports(struct uloop_fd *fd, unsigned int events) {
@@ -46,35 +110,16 @@ void bridger_bpf_stop(void) {
   uloop_fd_delete(&reader);
   ring_buffer__free(ring);
   ring = NULL;
-  bpf_object__close(object);
-  object = NULL;
-  flows = policies = -1;
+  bpf_close_fds(fds, ARRAY_SIZE(fds));
 }
 
 int bridger_bpf_init(void) {
-  int err;
-
-  object = bpf_object__open_file(BRIDGER_PROG_PATH, NULL);
-  if (!object)
-    return -errno;
-  err = bpf_object__load(object);
+  int err = bpf_load_fds(BRIDGER_PROG_PATH, resources, fds, ARRAY_SIZE(fds));
   if (err)
     return err;
 
-  flows = bpf_object__find_map_fd_by_name(object, "offload_flows");
-  policies = bpf_object__find_map_fd_by_name(object, "policies");
-  port_fd = bpf_program_fd(object, "br_port");
-  tx_fd = bpf_program_fd(object, "br_tx");
-  fixed_in_fd = bpf_program_fd(object, "br_fixed_in");
-  fixed_out_fd = bpf_program_fd(object, "br_fixed_out");
-  if (flows < 0 || policies < 0 || port_fd < 0 || tx_fd < 0 ||
-      fixed_in_fd < 0 || fixed_out_fd < 0)
-    return -ENOENT;
-
   for (unsigned i = 0; i < ARRAY_SIZE(reports); i++) {
-    int map = bpf_object__find_map_fd_by_name(object, reports[i].map);
-    if (map < 0)
-      return map;
+    int map = fds[reports[i].map];
     if (!i) {
       ring = ring_buffer__new(map, reports[i].cb, NULL, NULL);
       if (!ring)
@@ -142,19 +187,19 @@ int bpf_device(struct device *dev, bool removed) {
 
   /* remove_device() drops this port's entire hook state immediately. */
   if (removed)
-    return bpf_delete_key(policies, &id);
+    return bpf_delete_key(fds[POLICIES], &id);
   if (dev->fixed) {
     struct bridger_policy policy = {};
     int in, out;
 
     make_policy(dev, &policy);
-    err = bpf_map_update_elem(policies, &id, &policy, BPF_ANY);
+    err = bpf_map_update_elem(fds[POLICIES], &id, &policy, BPF_ANY);
     /* Keep both guards even when allocation or upstream binding fails.
      * A missing map entry blocks rather than using a stale redirect. */
     if (err)
-      bpf_map_delete_elem(policies, &id);
-    out = bridger_nl_bpf_attach(id, fixed_out_fd, BRIDGER_PRIO_POLICY, false);
-    in = bridger_nl_bpf_attach(id, fixed_in_fd, BRIDGER_PRIO_POLICY, true);
+      bpf_map_delete_elem(fds[POLICIES], &id);
+    out = bridger_nl_bpf_attach(id, fds[FIXED_OUT], BRIDGER_PRIO_POLICY, false);
+    in = bridger_nl_bpf_attach(id, fds[FIXED_IN], BRIDGER_PRIO_POLICY, true);
     bridger_nl_bpf_detach(id, BRIDGER_PRIO_BPF, true);
     bridger_nl_bpf_detach(id, BRIDGER_PRIO_BPF, false);
     return err ? err : out ? out : in;
@@ -162,7 +207,7 @@ int bpf_device(struct device *dev, bool removed) {
 
   bridger_nl_bpf_detach(id, BRIDGER_PRIO_POLICY, true);
   bridger_nl_bpf_detach(id, BRIDGER_PRIO_POLICY, false);
-  err = bpf_delete_key(policies, &id);
+  err = bpf_delete_key(fds[POLICIES], &id);
 
   struct device *br = device_bridge(dev);
   bool ordinary = !dev->blacklisted && br && !br->mst &&
@@ -174,6 +219,6 @@ int bpf_device(struct device *dev, bool removed) {
     bridger_nl_bpf_detach(id, BRIDGER_PRIO_BPF, false);
   if (!ordinary || err)
     return err;
-  return bridger_nl_bpf_attach(id, dev->bridge ? tx_fd : port_fd,
+  return bridger_nl_bpf_attach(id, fds[dev->bridge ? BR_TX : BR_PORT],
                                BRIDGER_PRIO_BPF, !dev->bridge);
 }

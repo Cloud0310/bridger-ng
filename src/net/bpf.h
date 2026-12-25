@@ -1,10 +1,13 @@
 #pragma once
-static inline int bpf_program_fd(const struct bpf_object *obj,
-                                 const char *name) {
-  struct bpf_program *prog = bpf_object__find_program_by_name(obj, name);
+struct bpf_resource {
+  const char *name;
+  bool program;
+};
 
-  return prog ? bpf_program__fd(prog) : -ENOENT;
-}
+/* The caller owns the returned descriptors, not the loading object. */
+int bpf_load_fds(const char *path, const struct bpf_resource *resources,
+                 int *fds, size_t count);
+void bpf_close_fds(int *fds, size_t count);
 
 /* An already absent flow, policy or MAT entry is retired. */
 static inline int bpf_delete_key(int fd, const void *key) {
