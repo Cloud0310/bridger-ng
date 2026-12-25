@@ -1,7 +1,9 @@
 #include "bridger.h"
 #include <netinet/in.h>
+#include <stddef.h>
 #include <sys/time.h>
 
+#include <linux/filter.h>
 #include <linux/if_bridge.h>
 #include <linux/rtnetlink.h>
 #include <netlink/attr.h>
@@ -15,6 +17,43 @@ static bool ready, orphans_cleaned;
 static void readable(struct uloop_fd *fd, unsigned int events);
 static void sync_topology(struct uloop_timeout *t);
 static struct uloop_timeout timer = {.cb = sync_topology};
+
+static int filter_notices(int s) {
+  struct sock_filter code[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_LEN, 0),
+      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K,
+               sizeof(struct nlmsghdr) + sizeof(struct ndmsg), 1, 0),
+      BPF_STMT(BPF_RET | BPF_K, UINT32_MAX),
+
+  /* Require one complete message even without NLM_F_MULTI. */
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+      /* ABS loads are big-endian. For 16-bit lengths, 0x1234 becomes
+       * 0x34123400 before masking to the wire bytes of nlmsg_len. */
+      BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, UINT16_MAX, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, UINT32_MAX),
+      BPF_STMT(BPF_ALU | BPF_MUL | BPF_K, 0x01000100),
+      BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xffff0000),
+#endif
+      BPF_STMT(BPF_MISC | BPF_TAX, 0),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct nlmsghdr, nlmsg_len)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_X, 0, 0, 8),
+
+      BPF_STMT(BPF_LD | BPF_H | BPF_ABS, offsetof(struct nlmsghdr, nlmsg_type)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, htons(RTM_NEWNEIGH), 1, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, htons(RTM_DELNEIGH), 0, 5),
+      BPF_STMT(BPF_LD | BPF_H | BPF_ABS,
+               offsetof(struct nlmsghdr, nlmsg_flags)),
+      BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, htons(NLM_F_MULTI), 3, 0),
+      BPF_STMT(BPF_LD | BPF_B | BPF_ABS,
+               sizeof(struct nlmsghdr) + offsetof(struct ndmsg, ndm_family)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_BRIDGE, 1, 0),
+      BPF_STMT(BPF_RET | BPF_K, 0),
+      BPF_STMT(BPF_RET | BPF_K, UINT32_MAX),
+  };
+  struct sock_fprog prog = {.len = ARRAY_SIZE(code), .filter = code};
+
+  return setsockopt(s, SOL_SOCKET, SO_ATTACH_FILTER, &prog, sizeof(prog));
+}
 
 static int open_socket(bool monitor) {
   static const int groups[] = {RTNLGRP_LINK, RTNLGRP_NEIGH, RTNLGRP_BRVLAN};
@@ -32,6 +71,8 @@ static int open_socket(bool monitor) {
       bind(s, (struct sockaddr *)&addr, len))
     goto fail;
   if (monitor) {
+    if (filter_notices(s) && errno != ENOPROTOOPT && errno != EOPNOTSUPP)
+      goto fail;
     for (size_t i = 0; i < ARRAY_SIZE(groups); i++)
       if (setsockopt(s, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &groups[i],
                      sizeof(groups[i])))
@@ -56,12 +97,13 @@ fail:
   return error;
 }
 
+enum { CMD_BUF_SIZE = 4096, NOTICE_BUF_SIZE = 8192 };
 /* Linux 6.12 caps the dump allocation hint at SKB_WITH_OVERHEAD(32768).
  * This is not a message size limit. */
-enum { BUF_SIZE = 32768 };
+enum { DUMP_BUF_SIZE = 32768 };
 
-static int receive(int fd, void *buf) {
-  struct iovec iov = {.iov_base = buf, .iov_len = BUF_SIZE};
+static int receive(int fd, void *buf, size_t size) {
+  struct iovec iov = {.iov_base = buf, .iov_len = size};
 
   for (;;) {
     struct sockaddr_nl from;
@@ -102,9 +144,9 @@ static int ack_error(struct nlmsghdr *h) {
 }
 
 static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
-                   int (*dump)(struct nlmsghdr *, void *), void *ctx) {
+                   int (*dump)(struct nlmsghdr *, void *), void *ctx, void *buf,
+                   size_t size) {
   struct sockaddr_nl kernel = {.nl_family = AF_NETLINK};
-  alignas(8) unsigned char buf[BUF_SIZE];
   struct nlmsghdr *h = nlmsg_hdr(msg);
   uint32_t id = ++seq;
   int error = 0;
@@ -129,11 +171,10 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
     return error;
 
   for (;;) {
-    int len = receive(cmd, buf);
+    int len = receive(cmd, buf, size);
     if (len < 0)
       return len;
-    for (h = (void *)buf; len > 0 && nlmsg_ok(h, len);
-         h = nlmsg_next(h, &len)) {
+    for (h = buf; len > 0 && nlmsg_ok(h, len); h = nlmsg_next(h, &len)) {
       if (h->nlmsg_seq != id)
         continue;
       if (h->nlmsg_type == NLMSG_OVERRUN)
@@ -168,16 +209,24 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
   }
 }
 
-int netlink_do(struct nl_msg *msg) { return request(msg, NULL, NULL, NULL); }
+int netlink_do(struct nl_msg *msg) {
+  alignas(8) unsigned char buf[CMD_BUF_SIZE];
+
+  return request(msg, NULL, NULL, NULL, buf, sizeof(buf));
+}
 
 int netlink_get(struct nl_msg *msg, void (*cb)(struct nlmsghdr *, void *),
                 void *ctx) {
-  return request(msg, cb, NULL, ctx);
+  alignas(8) unsigned char buf[CMD_BUF_SIZE];
+
+  return request(msg, cb, NULL, ctx, buf, sizeof(buf));
 }
 
 int netlink_dump(struct nl_msg *msg, int (*cb)(struct nlmsghdr *, void *),
                  void *ctx) {
-  return request(msg, NULL, cb, ctx);
+  alignas(8) unsigned char buf[DUMP_BUF_SIZE];
+
+  return request(msg, NULL, cb, ctx, buf, sizeof(buf));
 }
 
 bool netlink_ready(void) { return ready && !stopping; }
@@ -230,10 +279,10 @@ static void notification(struct nlmsghdr *h) {
 
 static void drain_notices(void) {
   /* Notification handlers can issue synchronous commands. */
-  static alignas(8) unsigned char buf[BUF_SIZE];
+  alignas(8) unsigned char buf[NOTICE_BUF_SIZE];
 
   while (ready) {
-    int len = receive(notices.fd, buf);
+    int len = receive(notices.fd, buf, sizeof(buf));
     if (len == -EAGAIN)
       return;
     if (len < 0) {
