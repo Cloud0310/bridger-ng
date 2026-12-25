@@ -1,5 +1,6 @@
 #include "bridger.h"
 #include <fnmatch.h>
+#include <libubox/blobmsg.h>
 #include <uci.h>
 
 bool bridger_debug;
@@ -11,34 +12,15 @@ struct base_config {
   struct blob_buf blacklist;
 };
 
-static struct blacklist {
-  char *name;
-  struct blob_attr *devices;
-} *named;
-static size_t n_named;
-
-static bool matches(struct blob_attr *list, const char *name,
-                    const char *bridge) {
+bool config_blocked(const char *name, const char *bridge) {
   struct blob_attr *cur;
   size_t rem;
 
-  blobmsg_for_each_attr(cur, list, rem) {
+  blobmsg_for_each_attr(cur, base_blacklist.head, rem) {
     const char *pattern = blobmsg_get_string(cur);
-
     if (!fnmatch(pattern, name, 0) || (bridge && !fnmatch(pattern, bridge, 0)))
       return true;
   }
-
-  return false;
-}
-
-bool config_blocked(const char *name, const char *bridge) {
-  if (matches(base_blacklist.head, name, bridge))
-    return true;
-  for (size_t i = 0; i < n_named; i++)
-    if (matches(named[i].devices, name, bridge))
-      return true;
-
   return false;
 }
 
@@ -49,13 +31,9 @@ static bool read_switch(struct uci_context *ctx, struct uci_section *s,
     return true;
   if (o->type != UCI_TYPE_STRING)
     return false;
-
-  const char *v = o->v.string;
-  if (!strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true") ||
-      !strcmp(v, "yes") || !strcmp(v, "enabled"))
+  if (!strcmp(o->v.string, "1"))
     *enabled = true;
-  else if (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false") ||
-           !strcmp(v, "no") || !strcmp(v, "disabled"))
+  else if (!strcmp(o->v.string, "0"))
     *enabled = false;
   else
     return false;
@@ -138,55 +116,4 @@ int config_load(void) {
   return err;
 }
 
-int config_set_blacklist(const char *name, struct blob_attr *devices) {
-  size_t i;
-
-  for (i = 0; i < n_named; i++)
-    if (!strcmp(named[i].name, name))
-      break;
-
-  if (!blobmsg_len(devices)) {
-    if (i == n_named)
-      return 0;
-    free(named[i].name);
-    free(named[i].devices);
-    named[i] = named[--n_named];
-  } else if (i == n_named) {
-    struct blacklist entry = {strdup(name), blob_memdup(devices)};
-    struct blacklist *p = NULL;
-
-    if (entry.name && entry.devices)
-      p = reallocarray(named, i + 1, sizeof(*p));
-    if (!p) {
-      free(entry.name);
-      free(entry.devices);
-      return -ENOMEM;
-    }
-    named = p;
-    named[n_named++] = entry;
-  } else {
-    struct blob_attr *copy;
-
-    if (blob_attr_equal(named[i].devices, devices))
-      return 0;
-    copy = blob_memdup(devices);
-    if (!copy)
-      return -ENOMEM;
-    free(named[i].devices);
-    named[i].devices = copy;
-  }
-
-  topology_config_changed();
-  return 0;
-}
-
-void config_free(void) {
-  for (size_t i = 0; i < n_named; i++) {
-    free(named[i].name);
-    free(named[i].devices);
-  }
-  free(named);
-  named = NULL;
-  n_named = 0;
-  blob_buf_free(&base_blacklist);
-}
+void config_free(void) { blob_buf_free(&base_blacklist); }
