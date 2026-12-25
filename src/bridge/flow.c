@@ -96,6 +96,22 @@ void flow_recheck_offload(void) {
     offload_recheck();
 }
 
+/* Only port sources were verified against the FDB. Both endpoints stay
+ * valid until flow_fdb_event() retires the decision. */
+static bool endpoint(const struct decision *d, const uint8_t *mac,
+                     struct fdb_result *r) {
+  if (d->key.path == PATH_PORT && !memcmp(mac, d->key.src, ETH_ALEN)) {
+    r->port = d->src;
+    r->local = false;
+  } else if (!memcmp(mac, d->key.dest, ETH_ALEN)) {
+    r->port = d->dst;
+    r->local = d->local;
+  } else {
+    return false;
+  }
+  return true;
+}
+
 static unsigned int first_free_slot(void) {
   for (unsigned int w = 0; w < ARRAY_SIZE(active); w++)
     if (~active[w])
@@ -104,7 +120,7 @@ static unsigned int first_free_slot(void) {
 }
 
 void flow_candidate(const struct bridger_flow_key *key) {
-  struct fdb_result r;
+  struct fdb_result src_fdb, dst_fdb = {};
   unsigned int slot = ARRAY_SIZE(slots);
   bool full = used == ARRAY_SIZE(slots);
 
@@ -124,6 +140,7 @@ void flow_candidate(const struct bridger_flow_key *key) {
   if (vid < 0)
     return;
 
+  bool src_verified = src == br;
   for_each_flow_slot(i, w, active[w]) {
     const struct decision *f = &slots[i];
     if (!memcmp(key, &f->key, sizeof(*key)))
@@ -131,25 +148,34 @@ void flow_candidate(const struct bridger_flow_key *key) {
     /* Only a full table may trade a cached PASS for acceleration. */
     if (full && f->action.kind == FLOW_PASS)
       slot = i;
+
+    if (f->vid != vid || !same_dev(f->bridge, br->id))
+      continue;
+    if (!src_verified && endpoint(f, key->src, &src_fdb))
+      src_verified = !src_fdb.local && same_dev(src_fdb.port, src->id);
+    if (!dst_fdb.port.ifindex)
+      endpoint(f, key->dest, &dst_fdb);
   }
   if (!full)
     slot = first_free_slot();
   if (slot == ARRAY_SIZE(slots))
     return;
 
-  /* Bridge TX already identifies the local source. */
-  if (src != br && (!fdb_query(br->id, vid, key->src, &r) || r.local ||
-                    !same_dev(r.port, src->id)))
+  if (!src_verified && (!fdb_query(br->id, vid, key->src, &src_fdb) ||
+                        src_fdb.local || !same_dev(src_fdb.port, src->id)))
     return;
-  if (!fdb_query(br->id, vid, key->dest, &r) || !netlink_notices_empty())
+  if (!dst_fdb.port.ifindex && !fdb_query(br->id, vid, key->dest, &dst_fdb))
+    return;
+  /* Cached endpoints also need the barrier against queued FDB changes. */
+  if (!netlink_notices_empty())
     return;
 
   struct decision d = {.key = *key,
                        .bridge = br->id,
                        .src = src->id,
-                       .dst = r.port,
+                       .dst = dst_fdb.port,
                        .vid = vid,
-                       .local = r.local};
+                       .local = dst_fdb.local};
   if (!decide(&d))
     return;
   if (full) {
@@ -169,15 +195,11 @@ void flow_candidate(const struct bridger_flow_key *key) {
 void flow_fdb_event(const struct fdb_result *r) {
   for_each_flow_slot(i, w, active[w]) {
     const struct decision *d = &slots[i];
+    struct fdb_result old;
 
-    if (r->vid != d->vid || !same_dev(d->bridge, r->bridge))
-      continue;
-    if (d->key.path == PATH_PORT && !memcmp(r->mac, d->key.src, ETH_ALEN)) {
-      if (r->local || !same_dev(d->src, r->port))
-        retire(i);
-    } else if (!memcmp(r->mac, d->key.dest, ETH_ALEN) &&
-               (d->local != r->local || !same_dev(d->dst, r->port))) {
+    if (r->vid == d->vid && same_dev(d->bridge, r->bridge) &&
+        endpoint(d, r->mac, &old) &&
+        (old.local != r->local || !same_dev(old.port, r->port)))
       retire(i);
-    }
   }
 }
