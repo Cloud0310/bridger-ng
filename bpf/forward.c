@@ -25,48 +25,66 @@ struct {
 
 struct {
   __uint(type, BPF_MAP_TYPE_RINGBUF);
-  __uint(max_entries, 8 * 1024);
+  __uint(max_entries, 4 * 1024);
 } reports SEC(".maps");
 
 /* Only the CPU claiming the interval reports this key. Even if the
  * ring is full, later traffic can retry after the deadline. */
 static __always_inline void discover(struct bridger_flow_key *key) {
-  __u64 now = bpf_ktime_get_ns(), next = now + 1000000000ULL;
+  __u64 now = bpf_ktime_get_coarse_ns();
   __u64 *until = bpf_map_lookup_elem(&candidates, key);
 
   if (until) {
     __u64 old = *until;
-    if (now < old || __sync_val_compare_and_swap(until, old, next) != old)
+    if (now < old)
       return;
-  } else if (bpf_map_update_elem(&candidates, key, &next, BPF_NOEXIST)) {
-    return;
+    __u64 next = now + 1000000000ULL;
+    if (__sync_val_compare_and_swap(until, old, next) != old)
+      return;
+  } else {
+    __u64 next = now + 1000000000ULL;
+    if (bpf_map_update_elem(&candidates, key, &next, BPF_NOEXIST))
+      return;
   }
   bpf_ringbuf_output(&reports, key, sizeof(*key), 0);
 }
 
-struct frame {
-  struct bridger_flow_key key;
-  __u16 tci;
+/* Ethernet headers in Linux skbs are 2-byte aligned (NET_IP_ALIGN == 2).
+ * Halfword fields avoid the byte-by-byte loads emitted for packed ethhdr. */
+struct eth_hdr {
+  __u16 dest[3];
+  __u16 src[3];
+  __be16 proto;
+};
+static_assert(sizeof(struct eth_hdr) == ETH_HLEN);
+static_assert(__builtin_offsetof(struct eth_hdr, src) == ETH_ALEN);
+
+/* Same layout as the final word of bridger_flow_key on either endian. */
+union frame {
+  struct {
+    __u16 tci;
+    __u8 tag, path;
+  };
+  __u32 word;
 };
 
-static __always_inline bool parse(struct __sk_buff *skb, struct frame *f) {
+static __always_inline bool parse(struct __sk_buff *skb, struct eth_hdr *eth,
+                                  union frame *f) {
   void *end = (void *)(long)skb->data_end;
-  struct ethhdr *eth = (void *)(long)skb->data;
   void *payload = eth + 1;
 
   if (payload > end)
     return false;
-  if (eth->h_dest[0] & 1)
+  if ((eth->dest[0] | eth->src[0]) & bpf_htons(0x0100))
     return false;
-  if (eth->h_source[0] & 1 ||
-      !__builtin_memcmp(eth->h_source, (const __u8[ETH_ALEN]){}, ETH_ALEN))
+  if (!(eth->src[0] | eth->src[1] | eth->src[2]))
     return false;
 
-  __be16 proto = eth->h_proto;
+  __be16 proto = eth->proto;
   if (skb->vlan_present) {
     if (skb->vlan_proto != bpf_htons(ETH_P_8021Q))
       return false;
-    f->key.tag = TAG_Q;
+    f->tag = TAG_Q;
     f->tci = skb->vlan_tci;
   } else if (proto == bpf_htons(ETH_P_8021Q)) {
     struct {
@@ -76,50 +94,45 @@ static __always_inline bool parse(struct __sk_buff *skb, struct frame *f) {
     payload = vlan + 1;
     if (payload > end)
       return false;
-    f->key.tag = TAG_Q;
+    f->tag = TAG_Q;
     f->tci = bpf_ntohs(vlan->tci);
     proto = vlan->inner;
   }
 
-  /* The key represents at most one 802.1Q tag. Separate checks avoid
-   * redundant 16-bit masks in the Clang 21 BPF fast path. */
-  if (proto == bpf_htons(ETH_P_8021AD))
-    return false;
-  if (proto == bpf_htons(ETH_P_8021Q))
-    return false;
-  if (bpf_ntohs(proto) < ETH_P_802_3_MIN || proto == bpf_htons(ETH_P_ARP) ||
-      proto == bpf_htons(ETH_P_MRP) || proto == bpf_htons(ETH_P_CFM) ||
-      proto == bpf_htons(ETH_P_PAE))
-    return false;
-  if (proto == bpf_htons(ETH_P_IPV6)) {
-    struct ipv6hdr *ip = payload;
+  /* IPv4 and IPv6 dominate unicast traffic; check them before the cold
+   * control-protocol exclusions. The key represents at most one 802.1Q tag;
+   * separate VLAN checks avoid redundant masks in Clang 21. */
+  if (__builtin_expect(proto != bpf_htons(ETH_P_IP), 0)) {
+    if (proto == bpf_htons(ETH_P_IPV6)) {
+      struct ipv6hdr *ip = payload;
 
-    if ((void *)(ip + 1) > end)
-      return false;
-    if (ip->nexthdr == IPPROTO_ICMPV6) {
-      __u8 *type = (void *)(ip + 1);
-      if ((void *)(type + 1) > end)
+      if ((void *)(ip + 1) > end)
         return false;
-      if (*type >= 133 && *type <= 137)
+      if (ip->nexthdr == IPPROTO_ICMPV6) {
+        __u8 *type = (void *)(ip + 1);
+        if ((void *)(type + 1) > end)
+          return false;
+        if (*type >= 133 && *type <= 137)
+          return false;
+      }
+    } else {
+      if (proto == bpf_htons(ETH_P_8021AD))
+        return false;
+      if (proto == bpf_htons(ETH_P_8021Q))
+        return false;
+      if (bpf_ntohs(proto) < ETH_P_802_3_MIN || proto == bpf_htons(ETH_P_ARP) ||
+          proto == bpf_htons(ETH_P_PAE))
         return false;
     }
   }
 
-  __builtin_memcpy(f->key.dest, eth->h_dest, ETH_ALEN);
-  __builtin_memcpy(f->key.src, eth->h_source, ETH_ALEN);
-  f->key.ifindex = skb->ifindex;
-  f->key.vid = f->tci & VID_MASK;
   return true;
 }
 
-static __always_inline int retag(struct __sk_buff *skb, const struct frame *f,
+static __always_inline int retag(struct __sk_buff *skb, const union frame *f,
                                  bool tagged, __u16 vid) {
-  if (f->key.tag) {
-    if (tagged && vid == f->key.vid)
-      return 0;
-    if (bpf_skb_vlan_pop(skb))
-      return -1;
-  }
+  if (f->tag && bpf_skb_vlan_pop(skb))
+    return -1;
   if (!tagged)
     return 0;
   return bpf_skb_vlan_push(skb, bpf_htons(ETH_P_8021Q),
@@ -127,19 +140,30 @@ static __always_inline int retag(struct __sk_buff *skb, const struct frame *f,
 }
 
 static __always_inline int accelerate(struct __sk_buff *skb, __u8 path) {
-  struct frame f = {.key.path = path};
-
-  if (!parse(skb, &f))
+  struct eth_hdr *eth = (void *)(long)skb->data;
+  union frame f = {.path = path};
+  if (!parse(skb, eth, &f))
     return TC_ACT_UNSPEC;
 
+  __u16 vid = f.tci & VID_MASK;
+  struct bridger_flow_key key = {.ifindex = skb->ifindex};
+  __builtin_memcpy(&key.vid, &f.word, sizeof(f.word));
+  key.vid = vid;
+  __builtin_memcpy(&key, eth, ETH_ALEN * 2);
+
   const struct bridger_offload_flow *rule =
-      bpf_map_lookup_elem(&offload_flows, &f.key);
+      bpf_map_lookup_elem(&offload_flows, &key);
   if (!rule) {
-    discover(&f.key);
+    if (vid == VID_MASK || !__builtin_memcmp(key.src, key.dest, ETH_ALEN))
+      return TC_ACT_UNSPEC;
+    discover(&key);
     return TC_ACT_UNSPEC;
   }
 
-  if (rule->kind == FLOW_PASS || retag(skb, &f, rule->tag, rule->vid))
+  if (rule->kind == FLOW_PASS)
+    return TC_ACT_UNSPEC;
+  if (__builtin_expect(rule->tag != f.tag || rule->vid != vid, 0) &&
+      retag(skb, &f, rule->tag, rule->vid))
     return TC_ACT_UNSPEC;
   return bpf_redirect(rule->target_port,
                       rule->kind == FLOW_LOCAL ? BPF_F_INGRESS : 0);
