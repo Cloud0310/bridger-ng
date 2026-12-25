@@ -7,6 +7,26 @@
 #include <linux/ipv6.h>
 #include <linux/pkt_cls.h>
 
+#define HOT_FLOW_BUCKETS 16
+
+struct hot_flow {
+  struct bridger_flow_key key;
+  struct bridger_offload_flow rule;
+  __u32 gen;
+};
+static_assert(sizeof(struct hot_flow) == 32);
+
+struct {
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, HOT_FLOW_BUCKETS);
+  __type(key, __u32);
+  __type(value, struct hot_flow);
+} hot_flows SEC(".maps");
+
+/* Userspace replaces the entire .data value. Keep this its only field.
+ * Zero is reserved for empty per-CPU slots. */
+volatile __u32 flow_gen = 1;
+
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
   __uint(max_entries, BRIDGER_OFFLOAD_FLOWS);
@@ -59,6 +79,16 @@ struct eth_hdr {
 static_assert(sizeof(struct eth_hdr) == ETH_HLEN);
 static_assert(__builtin_offsetof(struct eth_hdr, src) == ETH_ALEN);
 
+static __always_inline bool same_macs(const struct bridger_flow_key *key,
+                                      const struct eth_hdr *eth) {
+  /* Clang 21 lowers a 12-byte memcmp to byte loads and shifts. */
+  __u16 macs[6];
+  __builtin_memcpy(macs, key, sizeof(macs));
+  return macs[0] == eth->dest[0] && macs[1] == eth->dest[1] &&
+         macs[2] == eth->dest[2] && macs[3] == eth->src[0] &&
+         macs[4] == eth->src[1] && macs[5] == eth->src[2];
+}
+
 /* Same layout as the final word of bridger_flow_key on either endian. */
 union frame {
   struct {
@@ -68,6 +98,14 @@ union frame {
   __u32 word;
 };
 
+static __always_inline bool same_vlan_path(const struct bridger_flow_key *key,
+                                           union frame f) {
+  __u32 word;
+  __builtin_memcpy(&word, &key->vid, sizeof(word));
+  f.tci &= VID_MASK;
+  return word == f.word;
+}
+
 static __always_inline bool parse(struct __sk_buff *skb, struct eth_hdr *eth,
                                   union frame *f) {
   void *end = (void *)(long)skb->data_end;
@@ -75,9 +113,7 @@ static __always_inline bool parse(struct __sk_buff *skb, struct eth_hdr *eth,
 
   if (payload > end)
     return false;
-  if ((eth->dest[0] | eth->src[0]) & bpf_htons(0x0100))
-    return false;
-  if (!(eth->src[0] | eth->src[1] | eth->src[2]))
+  if (eth->dest[0] & bpf_htons(0x0100))
     return false;
 
   __be16 proto = eth->proto;
@@ -145,19 +181,45 @@ static __always_inline int accelerate(struct __sk_buff *skb, __u8 path) {
   if (!parse(skb, eth, &f))
     return TC_ACT_UNSPEC;
 
-  __u16 vid = f.tci & VID_MASK;
-  struct bridger_flow_key key = {.ifindex = skb->ifindex};
-  __builtin_memcpy(&key.vid, &f.word, sizeof(f.word));
-  key.vid = vid;
-  __builtin_memcpy(&key, eth, ETH_ALEN * 2);
+  __u32 ifindex = skb->ifindex;
+  __u32 idx = ((__u32)eth->dest[2] ^ eth->src[2] ^ ifindex ^
+               (f.tci & VID_MASK) ^ path) &
+              (HOT_FLOW_BUCKETS - 1);
 
-  const struct bridger_offload_flow *rule =
-      bpf_map_lookup_elem(&offload_flows, &key);
-  if (!rule) {
-    if (vid == VID_MASK || !__builtin_memcmp(key.src, key.dest, ETH_ALEN))
+  /* Keep TCI, tag and path in one register across the array lookup. */
+  barrier_var(f.word);
+  __u16 vid = f.tci & VID_MASK;
+
+  /* Sample before the hash lookup so a concurrent mutation cannot stamp
+   * an old rule with the new generation. */
+  __u32 gen = flow_gen;
+  struct hot_flow *hot = bpf_map_lookup_elem(&hot_flows, &idx);
+  const struct bridger_offload_flow *rule;
+  if (hot && hot->gen == gen && hot->key.ifindex == ifindex &&
+      same_vlan_path(&hot->key, f) && same_macs(&hot->key, eth)) {
+    rule = &hot->rule;
+  } else {
+    if ((eth->src[0] & bpf_htons(0x0100)) ||
+        !(eth->src[0] | eth->src[1] | eth->src[2]))
       return TC_ACT_UNSPEC;
-    discover(&key);
-    return TC_ACT_UNSPEC;
+
+    struct bridger_flow_key key = {.ifindex = ifindex};
+    __builtin_memcpy(&key.vid, &f.word, sizeof(f.word));
+    key.vid = vid;
+    __builtin_memcpy(&key, eth, ETH_ALEN * 2);
+    rule = bpf_map_lookup_elem(&offload_flows, &key);
+    if (!rule) {
+      if (vid == VID_MASK || !__builtin_memcmp(key.src, key.dest, ETH_ALEN))
+        return TC_ACT_UNSPEC;
+      discover(&key);
+      return TC_ACT_UNSPEC;
+    }
+    if (hot) {
+      hot->key = key;
+      hot->rule = *rule;
+      barrier();
+      hot->gen = gen;
+    }
   }
 
   if (rule->kind == FLOW_PASS)

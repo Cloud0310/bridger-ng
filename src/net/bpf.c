@@ -1,18 +1,36 @@
 #include "bridger.h"
 #include <fcntl.h>
 
-static int flows = -1, reports = -1;
+static int flows = -1, reports = -1, gen_map = -1;
+static uint32_t flow_gen = 1;
 static int port_fd = -1, tx_fd = -1;
 static struct ring_buffer *ring;
 static struct uloop_fd reader;
 
+static void bump_gen(void) {
+  const uint32_t zero = 0;
+  if (!++flow_gen)
+    flow_gen = 1;
+  if (bpf_map_update_elem(gen_map, &zero, &flow_gen, BPF_ANY)) {
+    /* Do not leave hooks running with stale forwarding decisions. */
+    fprintf(stderr, "bridger-ng: flow cache invalidation: %s\n",
+            strerror(errno));
+    uloop_end();
+  }
+}
+
 int bpf_install(const struct bridger_flow_key *key,
                 const struct bridger_offload_flow *action) {
-  return bpf_map_update_elem(flows, key, action, BPF_ANY);
+  int err = bpf_map_update_elem(flows, key, action, BPF_ANY);
+  if (!err)
+    bump_gen();
+  return err;
 }
 
 int bpf_remove(const struct bridger_flow_key *key) {
   int err = bpf_map_delete_elem(flows, key);
+  if (!err)
+    bump_gen();
   return err == -ENOENT ? 0 : err;
 }
 
@@ -34,14 +52,17 @@ void bridger_bpf_stop(void) {
     close(flows);
   if (reports >= 0)
     close(reports);
+  if (gen_map >= 0)
+    close(gen_map);
   if (port_fd >= 0)
     close(port_fd);
   if (tx_fd >= 0)
     close(tx_fd);
-  flows = reports = port_fd = tx_fd = -1;
+  flows = reports = gen_map = port_fd = tx_fd = -1;
+  flow_gen = 1;
 }
 
-/* Keep only runtime descriptors. The loaded programs hold the LRU. */
+/* Keep only runtime descriptors. The programs hold the caches. */
 static int retain(int *out, int fd) {
   if (fd < 0)
     return fd;
@@ -65,6 +86,19 @@ int bridger_bpf_init(void) {
     err = retain(&flows, bpf_object__find_map_fd_by_name(obj, "offload_flows"));
   if (!err)
     err = retain(&reports, bpf_object__find_map_fd_by_name(obj, "reports"));
+  if (!err) {
+    struct bpf_map *map;
+    err = -ENOENT;
+    bpf_object__for_each_map(map, obj) {
+      if (bpf_map__is_internal(map) && strstr(bpf_map__name(map), ".data")) {
+        if (bpf_map__value_size(map) != sizeof(flow_gen))
+          err = -EINVAL;
+        else
+          err = retain(&gen_map, bpf_map__fd(map));
+        break;
+      }
+    }
+  }
   if (!err)
     err = load_program(obj, "br_port", &port_fd);
   if (!err)
