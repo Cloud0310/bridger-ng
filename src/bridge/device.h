@@ -14,7 +14,7 @@ struct dev_ref {
 
 struct vlan {
   uint16_t vid;
-  bool untagged, forwarding, tunnel;
+  bool untagged, forwarding;
 };
 
 struct device {
@@ -23,10 +23,10 @@ struct device {
   uint8_t addr[ETH_ALEN];
   uint32_t master_ifindex, lower_ifindex;
   uint8_t phys_switch_id[32], phys_switch_id_len;
-  bool bridge, vlan, dsa, carrier, up;
+  bool bridge, vlan, dsa, carrier, up, loopback;
   bool untag_bridge_pvid; /* DSA strips the PVID on VLAN-aware bridges. */
   bool port_forwarding, hairpin_mode, isolated, locked;
-  bool vlan_enabled, vlan_tunnel, tunnel_mapped, mst;
+  bool vlan_enabled, vlan_tunnel, mst;
   uint16_t vlan_proto, pvid, vlan_id;
   struct vlan *vlans;
   size_t n_vlans;

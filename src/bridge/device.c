@@ -82,30 +82,22 @@ static bool device_vlan_upper(const struct device *dev, uint16_t vid) {
   return false;
 }
 
-static bool valid_tag(const struct bridger_flow_key *key) {
-  return key->tag <= TAG_Q && (key->tag || !key->vid) && key->vid < VID_LIMIT;
-}
-
 int device_vid(const struct device *dev, const struct bridger_flow_key *key) {
   struct device *br = device_bridge(dev);
 
   /* MST can change per-VLAN forwarding without a VLANDB member event.
    * We cannot safely cache a decision on such a bridge. */
-  if (!br || br->mst || !bridge_vlan_supported(br) || !valid_tag(key))
+  if (!br || br->mst || !bridge_vlan_supported(br) || dev->vlan_tunnel)
     return -1;
-  if (key->path == PATH_PORT) {
-    /* After TC, VLAN uppers get first claim. For untagged frames the
-     * bridge can restore any mapped VID from a tunnel ID absent here. */
-    if ((key->tag && device_vlan_upper(dev, key->vid)) ||
-        (!key->tag && (dev->vlan_tunnel || dev->tunnel_mapped)))
-      return -1;
-  }
+  /* After TC, VLAN uppers get first claim. */
+  if (key->path == PATH_PORT && key->tag && device_vlan_upper(dev, key->vid))
+    return -1;
   if (!br->vlan_enabled)
     return 0;
 
   /* Priority-tagged VID 0 selects the PVID just like untagged input. */
   const struct vlan *v = device_vlan(dev, key->vid ? key->vid : dev->pvid);
-  return v && v->forwarding && !v->tunnel ? v->vid : -1;
+  return v && v->forwarding ? v->vid : -1;
 }
 
 int device_output(const struct device *dev, uint16_t vid,
@@ -113,8 +105,7 @@ int device_output(const struct device *dev, uint16_t vid,
                   struct bridger_offload_flow *action) {
   struct device *br = device_bridge(dev);
 
-  if (!br || !bridge_vlan_supported(br) || !valid_tag(key) ||
-      br->vlan_enabled != !!vid)
+  if (!br || !bridge_vlan_supported(br) || dev->vlan_tunnel)
     return -1;
   if (!br->vlan_enabled) {
     action->tag = key->tag;
@@ -123,7 +114,7 @@ int device_output(const struct device *dev, uint16_t vid,
   }
 
   const struct vlan *v = device_vlan(dev, vid);
-  if (!v || !v->forwarding || v->tunnel)
+  if (!v || !v->forwarding)
     return -1;
   action->tag = v->untagged ? TAG_NONE : TAG_Q;
   action->vid = v->untagged ? 0 : vid;
@@ -155,7 +146,7 @@ static struct device *discover(uint32_t ifindex) {
 static void reset_port(struct device *d) {
   d->master_ifindex = 0;
   d->hairpin_mode = d->isolated = d->locked = false;
-  d->vlan_tunnel = d->tunnel_mapped = false;
+  d->vlan_tunnel = false;
   d->port_forwarding = d->bridge;
   free(d->vlans);
   d->vlans = NULL;
@@ -264,8 +255,8 @@ void topology_stop(void) {
 }
 
 /* Decode one message into scratch space. Only the compact sorted members
- * survive the callback. LINK is a snapshot, VLANDB can span many messages. */
-enum { MEMBER = 1, UNTAG = 2, BLOCKED = 4, TUNNEL = 8 };
+ * survive the callback. VLANDB can span many messages. */
+enum { MEMBER = 1, UNTAG = 2, BLOCKED = 4 };
 
 struct vlan_batch {
   uint8_t bits[VID_LIMIT];
@@ -273,8 +264,7 @@ struct vlan_batch {
 };
 
 static uint8_t vlan_bits(const struct vlan *v) {
-  return MEMBER | (v->untagged ? UNTAG : 0) | (v->forwarding ? 0 : BLOCKED) |
-         (v->tunnel ? TUNNEL : 0);
+  return MEMBER | (v->untagged ? UNTAG : 0) | (v->forwarding ? 0 : BLOCKED);
 }
 
 static int commit_vlans(struct device *d, const struct vlan_batch *batch) {
@@ -301,20 +291,16 @@ static int commit_vlans(struct device *d, const struct vlan_batch *batch) {
       return -ENOMEM;
     d->vlans = p;
   }
-  d->tunnel_mapped = false;
   d->pvid = batch->pvid;
   d->n_vlans = 0;
   for (unsigned vid = 1; vid <= batch->last; vid++) {
     uint8_t f = batch->bits[vid];
     if (!(f & MEMBER))
       continue;
-    if (f & TUNNEL)
-      d->tunnel_mapped = true;
     d->vlans[d->n_vlans++] = (struct vlan){
         .vid = vid,
         .untagged = f & UNTAG,
         .forwarding = !(f & BLOCKED),
-        .tunnel = f & TUNNEL,
     };
   }
   return 1;
@@ -337,66 +323,6 @@ static int set_range(struct vlan_batch *b, uint16_t first, uint16_t last,
   if (last > b->last)
     b->last = last;
   return 0;
-}
-
-static int link_vlans(struct device *d, struct nlattr *af) {
-  struct vlan_batch batch = {};
-  struct nlattr *attr;
-  uint16_t start = 0;
-  int rem;
-
-  nla_for_each_nested(attr, af, rem) {
-    uint16_t flags, vid;
-    bool tunnel = nla_type(attr) == IFLA_BRIDGE_VLAN_TUNNEL_INFO;
-
-    if (tunnel) {
-      struct nlattr *t[IFLA_BRIDGE_VLAN_TUNNEL_MAX + 1];
-      if (nla_parse_nested(t, IFLA_BRIDGE_VLAN_TUNNEL_MAX, attr, NULL) ||
-          !t[IFLA_BRIDGE_VLAN_TUNNEL_VID] ||
-          !t[IFLA_BRIDGE_VLAN_TUNNEL_FLAGS] ||
-          nla_len(t[IFLA_BRIDGE_VLAN_TUNNEL_VID]) < 2 ||
-          nla_len(t[IFLA_BRIDGE_VLAN_TUNNEL_FLAGS]) < 2)
-        return -EBADMSG;
-      flags = nla_get_u16(t[IFLA_BRIDGE_VLAN_TUNNEL_FLAGS]);
-      vid = nla_get_u16(t[IFLA_BRIDGE_VLAN_TUNNEL_VID]);
-    } else if (nla_type(attr) == IFLA_BRIDGE_VLAN_INFO) {
-      const struct bridge_vlan_info *info = nla_data(attr);
-      if (nla_len(attr) != sizeof(*info))
-        return -EBADMSG;
-      vid = info->vid;
-      flags = info->flags;
-    } else {
-      continue;
-    }
-
-    if (!vid || vid >= VID_LIMIT)
-      return -EBADMSG;
-    if (flags & BRIDGE_VLAN_INFO_RANGE_BEGIN) {
-      if (start)
-        return -EBADMSG;
-      start = vid;
-      continue;
-    }
-    if (!!start != !!(flags & BRIDGE_VLAN_INFO_RANGE_END) || start > vid)
-      return -EBADMSG;
-    uint16_t first = start ? start : vid;
-    start = 0;
-    if (tunnel) {
-      for (unsigned i = first; i <= vid; i++)
-        batch.bits[i] |= TUNNEL;
-    } else if (set_range(&batch, first, vid, flags, MEMBER)) {
-      return -EBADMSG;
-    }
-  }
-  if (rem || start)
-    return -EBADMSG;
-  if (!batch.last && nla_len(af))
-    return 0; /* Other bridge AF data, e.g. a CFM notification. */
-  /* Per-VID STP state is supplied separately by VLANDB. */
-  for (size_t i = 0; i < d->n_vlans; i++)
-    if (!d->vlans[i].forwarding)
-      batch.bits[d->vlans[i].vid] |= BLOCKED;
-  return commit_vlans(d, &batch);
 }
 
 static int vlan_events(struct device *d, struct nlmsghdr *msg) {
@@ -432,8 +358,6 @@ static int vlan_events(struct device *d, struct nlmsghdr *msg) {
       bits = MEMBER;
       if (state && nla_get_u8(state) != BR_STATE_FORWARDING)
         bits |= BLOCKED;
-      if (a[BRIDGE_VLANDB_ENTRY_TUNNEL_INFO])
-        bits |= TUNNEL;
     }
     if (set_range(&batch, v->vid, end ? nla_get_u16(end) : v->vid, flags, bits))
       return -EBADMSG;
@@ -543,12 +467,8 @@ static int read_link(struct device *d, struct nlattr **a) {
   if (sw)
     memcpy(d->phys_switch_id, nla_data(sw), d->phys_switch_id_len);
 
-  /* DSA's ndo_get_iflink returns the conduit. A veth reports its peer,
-   * not a lower installation point. */
-  d->lower_ifindex = 0;
-  if (a[IFLA_LINK] && !a[IFLA_LINK_NETNSID] &&
-      (!kind || nla_strcmp(kind, "veth")))
-    d->lower_ifindex = nla_get_u32(a[IFLA_LINK]);
+  d->lower_ifindex =
+      (d->dsa || d->vlan) && a[IFLA_LINK] ? nla_get_u32(a[IFLA_LINK]) : 0;
   if (d->vlan && read_vlan(d, data))
     return -EBADMSG;
   if (d->bridge) {
@@ -605,8 +525,6 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   }
   if (nlmsg_parse(msg, sizeof(*ifi), a, IFLA_MAX, policy))
     return -EBADMSG;
-  if (a[IFLA_WIRELESS])
-    return 0; /* WEXT notification, not a link snapshot. */
 
   uint32_t master = a[IFLA_MASTER] ? nla_get_u32(a[IFLA_MASTER]) : 0;
   if (bridge_msg && (!d || !master))
@@ -631,6 +549,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     reset_port(&next);
   }
   next.master_ifindex = master;
+  next.loopback = ifi->ifi_flags & IFF_LOOPBACK;
   next.up = ifi->ifi_flags & IFF_UP;
   next.carrier = ifi->ifi_flags & IFF_LOWER_UP;
   nla_strlcpy(next.ifname, a[IFLA_IFNAME], sizeof(next.ifname));
@@ -639,16 +558,10 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   else if (!bridge_msg)
     memset(next.addr, 0, ETH_ALEN);
   bool rename = !dump && d && strcmp(d->ifname, next.ifname);
-  int vlans = 0;
 
   if (bridge_msg) {
     if (a[IFLA_PROTINFO] && read_port(&next, a[IFLA_PROTINFO]))
       return -EBADMSG;
-    if (a[IFLA_AF_SPEC]) {
-      vlans = link_vlans(&next, a[IFLA_AF_SPEC]);
-      if (vlans < 0)
-        return vlans;
-    }
   } else if (read_link(&next, a)) {
     return -EBADMSG;
   }
@@ -673,7 +586,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   uint32_t new_lower = vlan_demux_lower(&next);
   bool demux_changed =
       old_lower != new_lower || (new_lower && d->vlan_id != next.vlan_id);
-  bool changed = added || rename || d->bridge != next.bridge || vlans ||
+  bool changed = added || rename || d->bridge != next.bridge ||
                  forwarding_changed(d, &next);
   bool hardware = d->lower_ifindex != next.lower_ifindex || d->dsa != next.dsa;
 
