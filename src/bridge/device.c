@@ -26,13 +26,6 @@ struct device *device_get(uint32_t ifindex) {
   return NULL;
 }
 
-struct device *device_get_by_name(const char *name) {
-  for (size_t i = 0; i < count; i++)
-    if (!strcmp(devices[i].ifname, name))
-      return &devices[i];
-  return NULL;
-}
-
 struct device *device_resolve(struct dev_ref ref) {
   struct device *d = device_get(ref.ifindex);
 
@@ -53,7 +46,7 @@ bool device_same_switch(const struct device *a, const struct device *b) {
          !memcmp(a->phys_switch_id, b->phys_switch_id, a->phys_switch_id_len);
 }
 
-const struct vlan *device_vlan(const struct device *dev, uint16_t vid) {
+static const struct vlan *device_vlan(const struct device *dev, uint16_t vid) {
   size_t lo = 0, hi = dev->n_vlans;
 
   while (lo < hi) {
@@ -180,19 +173,10 @@ enum link_change { CHECK_ROLE, LINK_CHANGED, NAMES_CHANGED, LINK_ADDED };
  * Invalidate the device once, after resolving both causes. */
 static bool update_role(struct device *d, enum link_change change) {
   struct device *br = device_bridge(d);
-  const char *name = config_upstream(d->ifname);
-  struct device *up = name ? device_get_by_name(name) : NULL;
-  struct dev_ref ref = up ? up->id : (struct dev_ref){};
   bool blocked = config_blocked(d->ifname, br ? br->ifname : NULL);
-
-  /* Binding and reachability are separate. bpf_device checks the bridge,
-   * link state and VLANs before enabling any redirect to this instance. */
-  if (change == CHECK_ROLE && d->blacklisted == blocked && d->fixed == !!name &&
-      same_dev(d->upstream, ref))
+  if (change == CHECK_ROLE && d->blacklisted == blocked)
     return false;
   d->blacklisted = blocked;
-  d->fixed = !!name;
-  d->upstream = ref;
   d->refresh = true;
   /* A new instance has no old decisions or lookups to invalidate. */
   if (change != LINK_ADDED)
@@ -201,12 +185,12 @@ static bool update_role(struct device *d, enum link_change change) {
 }
 
 static void update_filters(struct device *d) {
-  int err = bpf_device(d, false);
+  int err = bpf_device(d);
 
   d->refresh = err != 0;
   if (!err)
     return;
-  D("Port policy on %s: %d\n", d->ifname, err);
+  D("TC hook on %s: %d\n", d->ifname, err);
   if (!retry.pending)
     uloop_timeout_set(&retry, 1000);
 }
@@ -219,8 +203,6 @@ static void retry_filters(struct uloop_timeout *t) {
       update_filters(&devices[i]);
 }
 
-/* Resolve all names before producing any map values: a policy may use
- * another port's role, the bridge MAC, or either port's VLAN membership. */
 static void refresh_filters(void) {
   for (size_t i = 0; i < count; i++) {
     struct device *d = &devices[i];
@@ -239,7 +221,6 @@ static void remove_device(struct device *d) {
     invalidate_lower(vlan_demux_lower(d));
     flow_invalidate(d->id);
   }
-  bpf_device(d, true);
   hooks_device(d, true);
   free(d->vlans);
   *d = devices[--count];
@@ -269,8 +250,7 @@ static void apply_link(struct device *changed, enum link_change change) {
       update_role(d, change);
     else if (change == LINK_ADDED || change == NAMES_CHANGED)
       update_role(d, CHECK_ROLE);
-    if (d->master_ifindex == changed->id.ifindex ||
-        same_dev(d->upstream, changed->id))
+    if (d->master_ifindex == changed->id.ifindex)
       d->refresh = true;
   }
   refresh_filters();
@@ -280,15 +260,8 @@ static void apply_link(struct device *changed, enum link_change change) {
 void topology_begin(void) {
   syncing = true;
   flow_flush();
-  for (size_t i = 0; i < count; i++) {
-    struct device *d = &devices[i];
-
-    d->seen = false;
-    if (!d->fixed)
-      continue;
-    d->upstream = (struct dev_ref){};
-    update_filters(d);
-  }
+  for (size_t i = 0; i < count; i++)
+    devices[i].seen = false;
 }
 
 void topology_ready(void) {

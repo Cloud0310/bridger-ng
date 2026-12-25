@@ -43,6 +43,5 @@ static inline uint64_t now_ms(void) {
 }
 
 #define BRIDGER_PROG_PATH "/lib/bpf/bridger-ng-bpf.o"
-#define BRIDGER_PRIO_POLICY 0xba00
 #define BRIDGER_PRIO_BPF 0xbb00
 #define BRIDGER_PRIO_OFFLOAD 0xbb03

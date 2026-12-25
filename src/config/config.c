@@ -17,12 +17,6 @@ static struct blacklist {
 } *named;
 static size_t n_named;
 
-/* Topology resolves names to current instances, never the other way around. */
-static struct redirect {
-  char name[IFNAMSIZ], upstream[IFNAMSIZ];
-} redirects[BRIDGER_POLICY_PORTS];
-static size_t n_redirects;
-
 static bool matches(struct blob_attr *list, const char *name,
                     const char *bridge) {
   struct blob_attr *cur;
@@ -46,11 +40,6 @@ bool config_blocked(const char *name, const char *bridge) {
       return true;
 
   return false;
-}
-
-static bool valid_ifname(const char *name) {
-  return name && *name && strlen(name) < IFNAMSIZ && strcmp(name, ".") &&
-         strcmp(name, "..") && !strpbrk(name, "/: \t\n\r\v\f");
 }
 
 static bool read_switch(struct uci_context *ctx, struct uci_section *s,
@@ -191,47 +180,6 @@ int config_set_blacklist(const char *name, struct blob_attr *devices) {
   return 0;
 }
 
-static size_t redirect_index(const char *name) {
-  for (size_t i = 0; i < n_redirects; i++)
-    if (!strcmp(redirects[i].name, name))
-      return i;
-
-  return n_redirects;
-}
-
-const char *config_upstream(const char *name) {
-  size_t i = redirect_index(name);
-
-  return i < n_redirects ? redirects[i].upstream : NULL;
-}
-
-int config_set_device(const char *name, const char *redirect) {
-  if (!valid_ifname(name) ||
-      (redirect && (!valid_ifname(redirect) || !strcmp(name, redirect))))
-    return -EINVAL;
-
-  size_t i = redirect_index(name);
-  if (redirect && i == ARRAY_SIZE(redirects))
-    return -ENOSPC;
-
-  if (redirect) {
-    if (i == n_redirects) {
-      strcpy(redirects[i].name, name);
-      n_redirects++;
-    } else if (!strcmp(redirects[i].upstream, redirect)) {
-      return 0;
-    }
-    strcpy(redirects[i].upstream, redirect);
-  } else {
-    if (i == n_redirects)
-      return 0;
-    redirects[i] = redirects[--n_redirects];
-  }
-
-  topology_config_changed(false);
-  return 0;
-}
-
 void config_free(void) {
   for (size_t i = 0; i < n_named; i++) {
     free(named[i].name);
@@ -239,6 +187,6 @@ void config_free(void) {
   }
   free(named);
   named = NULL;
-  n_named = n_redirects = 0;
+  n_named = 0;
   blob_buf_free(&base_blacklist);
 }

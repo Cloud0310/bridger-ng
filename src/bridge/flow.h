@@ -15,6 +15,9 @@ struct decision {
 /* Immutable through retirement. Borrow only until the next slot allocation. */
 const struct decision *flow_decision(struct flow_ref ref);
 void flow_candidate(const struct bridger_flow_key *key);
+void flow_fdb_reply(uint64_t token,
+                    const struct fdb_result *result); /* NULL on failure */
+void flow_fdb_event(const struct fdb_result *result);
 /* Drop all pending lookups; retire only decisions using this port or bridge. */
 void flow_invalidate(struct dev_ref ref);
 void flow_local_changed(bool tx, bool rx);

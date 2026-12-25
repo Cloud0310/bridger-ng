@@ -205,8 +205,7 @@ static void restart(int delay) {
   retry_at = now_ms() + delay;
   if (active & SLOT(DUMP))
     requests[DUMP].dump_error = -EINTR;
-  /* Reset seen for the next snapshot and withdraw upstream redirects
-   * immediately, even while an interrupted filter dump drains. */
+  /* Invalidate flows immediately, even while an interrupted dump drains. */
   topology_begin();
   schedule();
 }

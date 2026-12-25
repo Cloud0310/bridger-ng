@@ -52,12 +52,12 @@ static struct device *path(const struct decision *d, bool user_port) {
 
   struct device *br = device_resolve(d->bridge);
   struct device *in = device_resolve(d->src), *out = device_resolve(d->dst);
-  if (!br || !in || !out || in->fixed || out->fixed)
+  if (!br || !in || !out)
     return NULL;
 
   if (in->dsa && !user_port) {
     struct device *cpu = device_get(in->lower_ifindex);
-    if (cpu && cpu->up && cpu->carrier && !cpu->master_ifindex && !cpu->fixed &&
+    if (cpu && cpu->up && cpu->carrier && !cpu->master_ifindex &&
         !cpu->blacklisted)
       return cpu;
   }

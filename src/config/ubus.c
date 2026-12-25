@@ -20,42 +20,6 @@ static bool valid_patterns(struct blob_attr *array) {
   return rem == 0;
 }
 
-/* A mistyped optional field must not act like an omission in a replacement. */
-static bool decode(struct blob_attr *msg, const struct blobmsg_policy *policy,
-                   size_t count, struct blob_attr **out) {
-  struct blob_attr *attr;
-  size_t rem, i;
-
-  memset(out, 0, count * sizeof(*out));
-  blobmsg_for_each_attr(attr, msg, rem) {
-    if (!blobmsg_check_attr_len(attr, true, rem) ||
-        strlen(blobmsg_name(attr)) != blobmsg_namelen(blob_data(attr)))
-      return false;
-
-    for (i = 0; i < count; i++)
-      if (!strcmp(blobmsg_name(attr), policy[i].name))
-        break;
-    if (i == count || out[i] || blobmsg_type(attr) != (int)policy[i].type)
-      return false;
-
-    switch (policy[i].type) {
-    case BLOBMSG_TYPE_STRING:
-      if (!valid_string(attr))
-        return false;
-      break;
-    case BLOBMSG_TYPE_ARRAY:
-      if (!valid_patterns(attr))
-        return false;
-      break;
-    default:
-      break;
-    }
-    out[i] = attr;
-  }
-
-  return rem == 0;
-}
-
 static int reply_status(int err) {
   switch (err) {
   case 0:
@@ -63,7 +27,6 @@ static int reply_status(int err) {
   case -EINVAL:
     return UBUS_STATUS_INVALID_ARGUMENT;
   case -ENOMEM:
-  case -ENOSPC:
     return UBUS_STATUS_NO_MEMORY;
   default:
     return UBUS_STATUS_SYSTEM_ERROR;
@@ -85,39 +48,36 @@ static const struct blobmsg_policy group_fields[] = {
 static int set_group(struct ubus_context *ctx, struct ubus_object *obj,
                      struct ubus_request_data *req, const char *method,
                      struct blob_attr *msg) {
-  struct blob_attr *f[ARRAY_SIZE(group_fields)];
+  struct blob_attr *attr, *devices = NULL;
+  const char *name = NULL;
+  size_t rem;
 
-  if (!decode(msg, group_fields, ARRAY_SIZE(f), f) || !f[GROUP] ||
-      !*blobmsg_get_string(f[GROUP]) || !f[DEVICES])
+  /* A replacement must specify both fields exactly once. */
+  blobmsg_for_each_attr(attr, msg, rem) {
+    if (!blobmsg_check_attr_len(attr, true, rem) ||
+        strlen(blobmsg_name(attr)) != blobmsg_namelen(blob_data(attr)))
+      return UBUS_STATUS_INVALID_ARGUMENT;
+
+    if (!name && !strcmp(blobmsg_name(attr), group_fields[GROUP].name) &&
+        valid_string(attr)) {
+      name = blobmsg_get_string(attr);
+    } else if (!devices &&
+               !strcmp(blobmsg_name(attr), group_fields[DEVICES].name) &&
+               blobmsg_type(attr) == BLOBMSG_TYPE_ARRAY &&
+               valid_patterns(attr)) {
+      devices = attr;
+    } else {
+      return UBUS_STATUS_INVALID_ARGUMENT;
+    }
+  }
+  if (rem || !name || !*name || !devices)
     return UBUS_STATUS_INVALID_ARGUMENT;
-
-  return reply_status(
-      config_set_blacklist(blobmsg_get_string(f[GROUP]), f[DEVICES]));
-}
-
-enum { NAME, REDIRECT };
-static const struct blobmsg_policy port_fields[] = {
-    [NAME] = {"name", BLOBMSG_TYPE_STRING},
-    [REDIRECT] = {"redirect", BLOBMSG_TYPE_STRING},
-};
-
-static int set_port(struct ubus_context *ctx, struct ubus_object *obj,
-                    struct ubus_request_data *req, const char *method,
-                    struct blob_attr *msg) {
-  struct blob_attr *f[ARRAY_SIZE(port_fields)];
-
-  if (!decode(msg, port_fields, ARRAY_SIZE(f), f) || !f[NAME])
-    return UBUS_STATUS_INVALID_ARGUMENT;
-
-  return reply_status(
-      config_set_device(blobmsg_get_string(f[NAME]),
-                        f[REDIRECT] ? blobmsg_get_string(f[REDIRECT]) : NULL));
+  return reply_status(config_set_blacklist(name, devices));
 }
 
 static const struct ubus_method methods[] = {
     UBUS_METHOD_NOARG("reload", reload),
     UBUS_METHOD("set_blacklist", set_group, group_fields),
-    UBUS_METHOD("set_device_config", set_port, port_fields),
 };
 
 static void connected(struct ubus_context *ctx) {

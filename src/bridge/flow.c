@@ -182,7 +182,7 @@ static bool decide(struct decision *d) {
   struct bridger_offload_flow action = {};
 
   if (!br || !src || !dst || !br->bridge || device_bridge(src) != br ||
-      device_bridge(dst) != br || src->fixed || device_vid(src, key) != d->vid)
+      device_bridge(dst) != br || device_vid(src, key) != d->vid)
     return false;
 
   if (br->blacklisted || !br->up || !forwarding(src))
@@ -198,8 +198,7 @@ static bool decide(struct decision *d) {
   } else {
     if ((src->isolated && dst->isolated) ||
         (src == dst && !src->hairpin_mode) ||
-        (src != dst && device_same_switch(src, dst)) ||
-        (dst->fixed && src != br && !same_dev(dst->upstream, src->id)))
+        (src != dst && device_same_switch(src, dst)))
       return true;
     action.kind = FLOW_REDIRECT;
   }
@@ -257,8 +256,7 @@ void flow_candidate(const struct bridger_flow_key *key) {
     return;
 
   src = device_get(key->ifindex);
-  if (!src || src->bridge != (key->path == PATH_TX) || src->fixed ||
-      src->blacklisted)
+  if (!src || src->bridge != (key->path == PATH_TX) || src->blacklisted)
     return;
   br = device_bridge(src);
   if (!br || br->blacklisted)

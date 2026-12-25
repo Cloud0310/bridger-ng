@@ -29,12 +29,8 @@ struct device {
   uint16_t vlan_proto, pvid, vlan_id;
   struct vlan *vlans;
   size_t n_vlans;
-  bool blacklisted, fixed;
-  struct dev_ref upstream;
-
-  bool seen;    /* Present in the link dump. */
-  bool refresh; /* Hooks must not enable fixed redirects while policy is
-                   pending. */
+  bool blacklisted, refresh;
+  bool seen; /* Present in the link dump. */
 };
 
 static inline bool same_dev(struct dev_ref a, struct dev_ref b) {
@@ -47,11 +43,9 @@ static inline bool bridge_vlan_supported(const struct device *br) {
 
 /* All pointers are borrowed until the next topology update. */
 struct device *device_get(uint32_t ifindex);
-struct device *device_get_by_name(const char *name);
 struct device *device_resolve(struct dev_ref ref);
 struct device *device_bridge(const struct device *dev); /* self for bridge */
 bool device_same_switch(const struct device *a, const struct device *b);
-const struct vlan *device_vlan(const struct device *dev, uint16_t vid);
 bool device_vlan_upper(const struct device *dev, uint16_t vid);
 int device_vid(const struct device *dev, const struct bridger_flow_key *key);
 int device_output(const struct device *dev, uint16_t vid,

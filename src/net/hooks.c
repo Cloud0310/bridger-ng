@@ -13,15 +13,11 @@
 #define EGRESS TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_EGRESS)
 
 static const uint32_t scan_parents[] = {INGRESS, EGRESS};
-enum { ISOLATION, UPSTREAM };
 
 static const struct {
   uint16_t priority;
   uint32_t parent;
 } points[] = {
-    /* Establish isolation before redirecting any upstream frames. */
-    [ISOLATION] = {BRIDGER_PRIO_POLICY, EGRESS},
-    [UPSTREAM] = {BRIDGER_PRIO_POLICY, INGRESS},
     {BRIDGER_PRIO_BPF, INGRESS},
     {BRIDGER_PRIO_BPF, EGRESS},
 };
@@ -96,21 +92,9 @@ void hooks_device(struct device *dev, bool removed) {
   wake(0);
 }
 
-static bool confirmed(const struct port *p, unsigned i, bool required) {
-  const struct filter *f = &p->filters[i];
-
-  return !!f->want == required && f->installed == f->want && !f->unconfirmed &&
-         !(p->token && p->point == i);
-}
-
-static bool redirect_ready(const struct port *p) {
-  if (!p->clsact || p->scanned < ARRAY_SIZE(scan_parents) || !netlink_ready())
-    return false;
-
-  const struct device *dev = device_resolve(p->dev);
-  return dev && !(dev->fixed && dev->refresh) &&
-         confirmed(p, ISOLATION, dev->fixed) &&
-         confirmed(p, UPSTREAM, dev->fixed);
+static bool ready(const struct port *p) {
+  return p->clsact && p->scanned == ARRAY_SIZE(scan_parents) &&
+         netlink_ready() && device_resolve(p->dev);
 }
 
 static int attach_point(unsigned prio, uint32_t parent) {
@@ -252,16 +236,6 @@ static bool observe(struct port *p, struct nlmsghdr *msg) {
   return true;
 }
 
-static bool can_attach(const struct port *p, unsigned i) {
-  if (!p->dev.generation)
-    return false;
-  if (i == ISOLATION)
-    return p->clsact;
-  if (i == UPSTREAM)
-    return p->clsact && confirmed(p, ISOLATION, true);
-  return redirect_ready(p);
-}
-
 static void defer(struct port *p, unsigned ms) {
   uint64_t retry = now_ms() + ms;
 
@@ -307,7 +281,7 @@ static void completed(uint64_t token, int error, struct nlmsghdr *reply) {
     if (!error && reply && observe(p, reply)) {
       /* TC has no atomic compare-and-delete. Submit in this callback,
        * never carry authorization over a retry or event-loop turn. */
-      if (f->want != f->installed && (!f->want || can_attach(p, p->point)))
+      if (f->want != f->installed && (!f->want || ready(p)))
         error = submit(p, f->want ? ATTACH : DETACH);
     } else if (!error || error == -ENOENT || error == -EINVAL ||
                error == -ENODEV) {
@@ -379,8 +353,7 @@ static void start_op(struct port *p, enum operation op) {
 }
 
 static void reconcile(struct port *p, uint64_t now, bool need_clsact) {
-  /* Prefer removals in reverse attach order (redirects before guards).
-   * They need neither a new clsact nor a successful attach elsewhere. */
+  /* Removals need neither a new clsact nor a successful attach elsewhere. */
   int target = -1;
   for (unsigned i = 0; i < ARRAY_SIZE(points); ++i) {
     struct filter *f = &p->filters[i];
@@ -388,7 +361,7 @@ static void reconcile(struct port *p, uint64_t now, bool need_clsact) {
       need_clsact = true;
     if ((!f->unconfirmed && f->want == f->installed) || waiting(f->retry, now))
       continue;
-    if (!f->want || (target < 0 && can_attach(p, i)))
+    if (!f->want || (target < 0 && ready(p)))
       target = i;
   }
   if (target >= 0) {
@@ -424,7 +397,7 @@ int hooks_prepare(uint32_t ifindex) {
   for (size_t i = 0; i < count; i++)
     if (ports[i].scanned < ARRAY_SIZE(scan_parents))
       return -EAGAIN;
-  return redirect_ready(p) ? 0 : -EAGAIN;
+  return ready(p) ? 0 : -EAGAIN;
 }
 
 static void run(struct uloop_timeout *t) {
