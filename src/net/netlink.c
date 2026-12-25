@@ -358,7 +358,9 @@ static void notification(struct nlmsghdr *h) {
 }
 
 static void receive(struct uloop_fd *fd) {
-  static alignas(8) unsigned char buf[65536];
+  /* Linux 6.12 netlink_recvmsg() caps the dump allocation hint at
+   * SKB_WITH_OVERHEAD(32768). This is not a message size limit. */
+  static alignas(8) unsigned char buf[32768];
   struct iovec iov = {.iov_base = buf, .iov_len = sizeof(buf)};
 
   for (int i = 0; i < 32; i++) {
