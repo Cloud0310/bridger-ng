@@ -27,24 +27,10 @@ static void shutdown_paths(void) {
   stopping = true;
   flow_flush();
   hooks_stop();
-
-  /* Keep sockets, object fds and dependency identities valid until outstanding
-   * ACKs arrive. Unconfirmed installs are rediscovered on the next start. */
-  uint64_t until = now_ms() + 4000;
-  while (hooks_busy() || flow_busy() || offload_pending()) {
-    if (now_ms() >= until) {
-      fprintf(stderr,
-              "bridger-ng: TC cleanup incomplete; reconcile on restart\n");
-      break;
-    }
-    uloop_run_timeout(50);
-  }
-
   netlink_stop();
   topology_stop();
   offload_stop();
   flow_stop();
-  hooks_free();
 }
 
 int main(int argc, char **argv) {

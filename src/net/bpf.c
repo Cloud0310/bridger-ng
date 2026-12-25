@@ -2,7 +2,7 @@
 #include <fcntl.h>
 
 static int flows = -1, reports = -1;
-static struct tc_program port = {.fd = -1}, tx = {.fd = -1};
+static int port_fd = -1, tx_fd = -1;
 static struct ring_buffer *ring;
 static struct uloop_fd reader;
 
@@ -34,11 +34,11 @@ void bridger_bpf_stop(void) {
     close(flows);
   if (reports >= 0)
     close(reports);
-  if (port.fd >= 0)
-    close(port.fd);
-  if (tx.fd >= 0)
-    close(tx.fd);
-  flows = reports = port.fd = tx.fd = -1;
+  if (port_fd >= 0)
+    close(port_fd);
+  if (tx_fd >= 0)
+    close(tx_fd);
+  flows = reports = port_fd = tx_fd = -1;
 }
 
 /* Keep only runtime descriptors. The loaded programs hold the LRU. */
@@ -49,28 +49,12 @@ static int retain(int *out, int fd) {
   return *out < 0 ? -errno : 0;
 }
 
-/* An immutable program has one kernel ID regardless of how many ports
- * use it. Resolve it once, before publishing any hook targets. */
-static int load_program(struct bpf_object *obj, const char *name,
-                        struct tc_program *out) {
+static int load_program(struct bpf_object *obj, const char *name, int *out) {
   struct bpf_program *prog = bpf_object__find_program_by_name(obj, name);
-  if (!prog)
-    return -ENOENT;
-  int err = retain(&out->fd, bpf_program__fd(prog));
-  if (err)
-    return err;
-
-  struct bpf_prog_info info = {};
-  uint32_t len = sizeof(info);
-  if (bpf_prog_get_info_by_fd(out->fd, &info, &len))
-    return -errno;
-  out->id = info.id;
-  return 0;
+  return prog ? retain(out, bpf_program__fd(prog)) : -ENOENT;
 }
 
-const struct tc_program *bpf_hook(bool bridge_tx) {
-  return bridge_tx ? &tx : &port;
-}
+int bpf_hook_fd(bool bridge_tx) { return bridge_tx ? tx_fd : port_fd; }
 
 int bridger_bpf_init(void) {
   struct bpf_object *obj = bpf_object__open_file(BRIDGER_PROG_PATH, NULL);
@@ -82,9 +66,9 @@ int bridger_bpf_init(void) {
   if (!err)
     err = retain(&reports, bpf_object__find_map_fd_by_name(obj, "reports"));
   if (!err)
-    err = load_program(obj, "br_port", &port);
+    err = load_program(obj, "br_port", &port_fd);
   if (!err)
-    err = load_program(obj, "br_tx", &tx);
+    err = load_program(obj, "br_tx", &tx_fd);
   bpf_object__close(obj);
   if (err)
     return err;

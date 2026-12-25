@@ -1,10 +1,5 @@
 #pragma once
-struct flow_ref {
-  uint32_t slot, generation;
-};
-static inline bool same_flow(struct flow_ref a, struct flow_ref b) {
-  return a.slot == b.slot && a.generation == b.generation;
-}
+
 struct decision {
   struct bridger_flow_key key;
   struct bridger_offload_flow action;
@@ -12,17 +7,24 @@ struct decision {
   uint16_t vid;
   bool local; /* FDB-local destination even when RX is disabled (FLOW_PASS). */
 };
-/* Immutable through retirement. Borrow only until the next slot allocation. */
-const struct decision *flow_decision(struct flow_ref ref);
+
+static inline uint64_t flow_bit(unsigned int slot) {
+  return UINT64_C(1) << (slot % 64);
+}
+
+/* Re-read the word after each visit: removing a rule can also drop a
+ * later blocked rule when its retry fails. */
+#define for_each_flow_slot(i, w, mask)                                         \
+  for (unsigned int w = 0, i; w < BRIDGER_OFFLOAD_FLOWS / 64; w++)             \
+    for (uint64_t bits_ = (mask);                                              \
+         bits_ && (i = w * 64 + __builtin_ctzll(bits_), true);                 \
+         bits_ &= (bits_ - 1) & (mask))
+
+const struct decision *flow_decision(unsigned int slot);
 void flow_candidate(const struct bridger_flow_key *key);
-void flow_fdb_reply(uint64_t token,
-                    const struct fdb_result *result); /* NULL on failure */
 void flow_fdb_event(const struct fdb_result *result);
-/* Drop all pending lookups; retire only decisions using this port or bridge. */
 void flow_invalidate(struct dev_ref ref);
 void flow_local_changed(bool tx, bool rx);
 void flow_flush(void);
 void flow_recheck_offload(void);
-void flow_hw_changed(struct flow_ref ref); /* release fully retired slots */
-bool flow_busy(void);
 void flow_stop(void);

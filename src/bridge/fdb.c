@@ -52,21 +52,16 @@ void fdb_event(struct nlmsghdr *msg) {
     flow_fdb_event(&r);
 }
 
-static void query_done(uint64_t token, int error, struct nlmsghdr *msg) {
-  struct fdb_result r = {};
-
-  if (error || !netlink_ready() || !parse_fdb(msg, &r) || !r.port.ifindex)
-    flow_fdb_reply(token, NULL);
-  else
-    flow_fdb_reply(token, &r);
+static void query_reply(struct nlmsghdr *msg, void *ctx) {
+  parse_fdb(msg, ctx);
 }
 
-uint64_t fdb_query(struct dev_ref bridge, uint16_t vid, const uint8_t *mac) {
-  static uint64_t last_query;
+bool fdb_query(struct dev_ref bridge, uint16_t vid, const uint8_t *mac,
+               struct fdb_result *out) {
   struct ndmsg nd = {.ndm_family = AF_BRIDGE};
   struct nl_msg *msg = nlmsg_alloc_simple(RTM_GETNEIGH, 0);
   if (!msg)
-    return 0;
+    return false;
 
   /* rtnl_fdb_get() takes either a master or a port, never both. */
   if (nlmsg_append(msg, &nd, sizeof(nd), NLMSG_ALIGNTO) < 0 ||
@@ -74,9 +69,11 @@ uint64_t fdb_query(struct dev_ref bridge, uint16_t vid, const uint8_t *mac) {
       (vid && nla_put_u16(msg, NDA_VLAN, vid) < 0) ||
       nla_put_u32(msg, NDA_MASTER, bridge.ifindex) < 0) {
     nlmsg_free(msg);
-    return 0;
+    return false;
   }
-  if (netlink_submit(msg, REQ_QUERY, query_done, ++last_query))
-    return 0;
-  return last_query;
+
+  *out = (struct fdb_result){};
+  return !netlink_get(msg, query_reply, out) && out->port.ifindex &&
+         same_dev(out->bridge, bridge) && out->vid == vid &&
+         !memcmp(out->mac, mac, ETH_ALEN);
 }

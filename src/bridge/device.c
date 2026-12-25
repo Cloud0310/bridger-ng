@@ -235,12 +235,17 @@ void topology_ready(void) {
     if (!devices[i].seen)
       remove_device(&devices[i]);
   /* Even an identical ifindex/name/MAC can hide a missed delete and
-   * create. Forget old TC tokens and rescan before installing anything. */
+   * create. Recheck hooks against the current device. */
   for (size_t i = 0; i < count; i++) {
     struct device *d = &devices[i];
+    bool was_attached = d->hooks.attached;
     d->id.generation = next_generation();
     d->hooks = (struct hook_state){};
     update_device(d, NEW_DEVICE);
+    if (was_attached && !d->hooks.attached) {
+      d->hooks.attached = true;
+      hooks_update(d, false);
+    }
   }
   syncing = false;
 }
@@ -557,7 +562,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     master = d->master_ifindex; /* Bridge self is not its own port. */
 
   struct device next = d ? *d : (struct device){};
-  bool reset = d && (next.master_ifindex != master || (dump && !bridge_msg));
+  bool reset = d && (next.master_ifindex != master || dump);
   if (reset) {
     next.vlans = NULL;
     reset_port(&next);
@@ -583,7 +588,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   bool added = !d;
   if (!next.dsa)
     next.untag_bridge_pvid = false;
-  else if (added || !d->dsa || rename || (dump && !bridge_msg))
+  else if (added || !d->dsa || rename || dump)
     next.untag_bridge_pvid = dsa_untags_bridge_pvid(next.ifname);
 
   if (added) {
@@ -595,8 +600,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   if (reset)
     free(d->vlans);
   if (dump) {
-    if (!bridge_msg)
-      next.seen = true;
+    next.seen = true;
     *d = next;
     return 0;
   }
