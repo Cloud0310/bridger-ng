@@ -1,7 +1,8 @@
 #include "bridger.h"
 #include <fcntl.h>
 
-static int flows = -1, reports = -1, port_fd = -1, tx_fd = -1;
+static int flows = -1, reports = -1;
+static struct tc_program port = {.fd = -1}, tx = {.fd = -1};
 static struct ring_buffer *ring;
 static struct uloop_fd reader;
 
@@ -33,11 +34,11 @@ void bridger_bpf_stop(void) {
     close(flows);
   if (reports >= 0)
     close(reports);
-  if (port_fd >= 0)
-    close(port_fd);
-  if (tx_fd >= 0)
-    close(tx_fd);
-  flows = reports = port_fd = tx_fd = -1;
+  if (port.fd >= 0)
+    close(port.fd);
+  if (tx.fd >= 0)
+    close(tx.fd);
+  flows = reports = port.fd = tx.fd = -1;
 }
 
 /* Keep only runtime descriptors. The loaded programs hold the LRU. */
@@ -48,31 +49,42 @@ static int retain(int *out, int fd) {
   return *out < 0 ? -errno : 0;
 }
 
-static int load(struct bpf_object *obj) {
-  int err = bpf_object__load(obj);
+/* An immutable program has one kernel ID regardless of how many ports
+ * use it. Resolve it once, before publishing any hook targets. */
+static int load_program(struct bpf_object *obj, const char *name,
+                        struct tc_program *out) {
+  struct bpf_program *prog = bpf_object__find_program_by_name(obj, name);
+  if (!prog)
+    return -ENOENT;
+  int err = retain(&out->fd, bpf_program__fd(prog));
   if (err)
     return err;
 
-  struct bpf_program *port = bpf_object__find_program_by_name(obj, "br_port");
-  struct bpf_program *tx = bpf_object__find_program_by_name(obj, "br_tx");
-  if (!port || !tx)
-    return -ENOENT;
+  struct bpf_prog_info info = {};
+  uint32_t len = sizeof(info);
+  if (bpf_prog_get_info_by_fd(out->fd, &info, &len))
+    return -errno;
+  out->id = info.id;
+  return 0;
+}
 
-  err = retain(&flows, bpf_object__find_map_fd_by_name(obj, "offload_flows"));
-  if (!err)
-    err = retain(&reports, bpf_object__find_map_fd_by_name(obj, "reports"));
-  if (!err)
-    err = retain(&port_fd, bpf_program__fd(port));
-  if (!err)
-    err = retain(&tx_fd, bpf_program__fd(tx));
-  return err;
+const struct tc_program *bpf_hook(bool bridge_tx) {
+  return bridge_tx ? &tx : &port;
 }
 
 int bridger_bpf_init(void) {
   struct bpf_object *obj = bpf_object__open_file(BRIDGER_PROG_PATH, NULL);
   if (!obj)
     return -errno;
-  int err = load(obj);
+  int err = bpf_object__load(obj);
+  if (!err)
+    err = retain(&flows, bpf_object__find_map_fd_by_name(obj, "offload_flows"));
+  if (!err)
+    err = retain(&reports, bpf_object__find_map_fd_by_name(obj, "reports"));
+  if (!err)
+    err = load_program(obj, "br_port", &port);
+  if (!err)
+    err = load_program(obj, "br_tx", &tx);
   bpf_object__close(obj);
   if (err)
     return err;
@@ -83,18 +95,4 @@ int bridger_bpf_init(void) {
   reader =
       (struct uloop_fd){.cb = read_reports, .fd = ring_buffer__epoll_fd(ring)};
   return uloop_fd_add(&reader, ULOOP_READ) ? -errno : 0;
-}
-
-int bpf_device(struct device *dev) {
-  struct device *br = device_bridge(dev);
-  bool attach = !dev->blacklisted && br && !br->mst &&
-                bridge_vlan_supported(br) && (!dev->bridge || bridge_local_tx);
-  if (!attach || dev->bridge)
-    bridger_nl_bpf_detach(dev->id.ifindex, BRIDGER_PRIO_BPF, true);
-  if (!attach || !dev->bridge)
-    bridger_nl_bpf_detach(dev->id.ifindex, BRIDGER_PRIO_BPF, false);
-  if (!attach)
-    return 0;
-  return bridger_nl_bpf_attach(dev->id.ifindex, dev->bridge ? tx_fd : port_fd,
-                               BRIDGER_PRIO_BPF, !dev->bridge);
 }

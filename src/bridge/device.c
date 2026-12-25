@@ -14,8 +14,11 @@ static struct device *devices;
 static size_t count, capacity;
 static uint32_t generation;
 static bool syncing;
-static void retry_filters(struct uloop_timeout *t);
-static struct uloop_timeout retry = {.cb = retry_filters};
+
+struct device *device_list(size_t *length) {
+  *length = count;
+  return devices;
+}
 
 struct device *device_get(uint32_t ifindex) {
   if (!ifindex)
@@ -68,7 +71,7 @@ static uint32_t vlan_demux_lower(const struct device *upper) {
                                                          : 0;
 }
 
-bool device_vlan_upper(const struct device *dev, uint16_t vid) {
+static bool device_vlan_upper(const struct device *dev, uint16_t vid) {
   /* vlan_do_receive() consumes matching frames even if the upper is down. */
   for (size_t i = 0; i < count; i++) {
     const struct device *upper = &devices[i];
@@ -167,50 +170,20 @@ static void invalidate_lower(uint32_t ifindex) {
     flow_invalidate(lower->id);
 }
 
-enum link_change { CHECK_ROLE, LINK_CHANGED, NAMES_CHANGED, LINK_ADDED };
+enum change { NEW_DEVICE, LINK_CHANGED, CHECK_CONFIG };
 
-/* A link change can also change its role (e.g. joining a blocked bridge).
- * Invalidate the device once, after resolving both causes. */
-static bool update_role(struct device *d, enum link_change change) {
+/* A bridge rename affects member blacklists. MST and the VLAN protocol
+ * can change hook eligibility without changing a single port attribute. */
+static bool update_device(struct device *d, enum change change) {
   struct device *br = device_bridge(d);
   bool blocked = config_blocked(d->ifname, br ? br->ifname : NULL);
-  if (change == CHECK_ROLE && d->blacklisted == blocked)
-    return false;
+  bool changed = blocked != d->blacklisted;
   d->blacklisted = blocked;
-  d->refresh = true;
-  /* A new instance has no old decisions or lookups to invalidate. */
-  if (change != LINK_ADDED)
+  if (change == LINK_CHANGED || (change == CHECK_CONFIG && changed))
     flow_invalidate(d->id);
-  return true;
-}
-
-static void update_filters(struct device *d) {
-  int err = bpf_device(d);
-
-  d->refresh = err != 0;
-  if (!err)
-    return;
-  D("TC hook on %s: %d\n", d->ifname, err);
-  if (!retry.pending)
-    uloop_timeout_set(&retry, 1000);
-}
-
-static void retry_filters(struct uloop_timeout *t) {
-  if (syncing || stopping)
-    return;
-  for (size_t i = 0; i < count; i++)
-    if (devices[i].refresh)
-      update_filters(&devices[i]);
-}
-
-static void refresh_filters(void) {
-  for (size_t i = 0; i < count; i++) {
-    struct device *d = &devices[i];
-
-    if (!d->refresh)
-      continue;
-    update_filters(d);
-  }
+  hooks_update(d, !blocked && br && !br->mst && bridge_vlan_supported(br) &&
+                      (!d->bridge || bridge_local_tx));
+  return changed;
 }
 
 static void remove_device(struct device *d) {
@@ -221,39 +194,28 @@ static void remove_device(struct device *d) {
     invalidate_lower(vlan_demux_lower(d));
     flow_invalidate(d->id);
   }
-  hooks_device(d, true);
   free(d->vlans);
   *d = devices[--count];
   if (stopping)
     return;
 
-  /* Resolve names only after the old device is gone. A detached port
-   * may change role in the same event; invalidate it just once. */
   for (size_t i = 0; i < count; i++) {
     struct device *child = &devices[i];
-    bool detached = child->master_ifindex == index;
-
     if (child->lower_ifindex == index)
       child->lower_ifindex = 0;
-    if (detached)
-      reset_port(child);
+    if (child->master_ifindex != index)
+      continue;
+    reset_port(child);
     if (!syncing)
-      update_role(child, detached ? LINK_CHANGED : CHECK_ROLE);
+      update_device(child, LINK_CHANGED);
   }
 }
 
-static void apply_link(struct device *changed, enum link_change change) {
-  for (size_t i = 0; i < count; i++) {
-    struct device *d = &devices[i];
-
-    if (d == changed)
-      update_role(d, change);
-    else if (change == LINK_ADDED || change == NAMES_CHANGED)
-      update_role(d, CHECK_ROLE);
-    if (d->master_ifindex == changed->id.ifindex)
-      d->refresh = true;
-  }
-  refresh_filters();
+static void apply_link(struct device *changed, bool added) {
+  update_device(changed, added ? NEW_DEVICE : LINK_CHANGED);
+  for (size_t i = 0; i < count; i++)
+    if (devices[i].master_ifindex == changed->id.ifindex)
+      update_device(&devices[i], CHECK_CONFIG);
   flow_recheck_offload();
 }
 
@@ -268,42 +230,32 @@ void topology_ready(void) {
   for (size_t i = count; i-- > 0;)
     if (!devices[i].seen)
       remove_device(&devices[i]);
-  /* Even identical ifindex/name/MAC can hide a missed delete and create.
-   * Publish fresh identities together before reconciling hooks. */
-  for (size_t i = 0; i < count; i++)
-    devices[i].id.generation = next_generation();
-  /* topology_begin() already flushed all decisions. */
+  /* Even an identical ifindex/name/MAC can hide a missed delete and
+   * create. Forget old TC tokens and rescan before installing anything. */
   for (size_t i = 0; i < count; i++) {
-    hooks_device(&devices[i], false);
-    update_role(&devices[i], LINK_ADDED);
+    struct device *d = &devices[i];
+    d->id.generation = next_generation();
+    d->hooks = (struct hook_state){};
+    update_device(d, NEW_DEVICE);
   }
   syncing = false;
-  refresh_filters();
 }
 
-void topology_config_changed(bool tx_changed) {
+void topology_config_changed(void) {
   /* topology_ready() applies the latest config to the complete snapshot. */
   if (syncing)
     return;
 
-  bool roles_changed = false;
-  for (size_t i = 0; i < count; i++) {
-    struct device *d = &devices[i];
-
-    if (update_role(d, CHECK_ROLE))
-      roles_changed = true;
-    if (tx_changed && d->bridge)
-      d->refresh = true;
-  }
-  if (roles_changed || tx_changed)
-    refresh_filters();
-  /* A DSA conduit can change roles independently of its user ports. */
-  if (roles_changed)
+  bool changed = false;
+  for (size_t i = 0; i < count; i++)
+    if (update_device(&devices[i], CHECK_CONFIG))
+      changed = true;
+  /* A DSA conduit can be blacklisted independently of its user ports. */
+  if (changed)
     flow_recheck_offload();
 }
 
 void topology_stop(void) {
-  uloop_timeout_cancel(&retry);
   while (count)
     remove_device(&devices[count - 1]);
   free(devices);
@@ -647,7 +599,6 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   if (msg->nlmsg_type == RTM_DELLINK && !bridge_msg) {
     if (d) {
       remove_device(d);
-      refresh_filters();
       flow_recheck_offload();
     }
     return 0;
@@ -664,7 +615,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     /* Bridge DELLINK still carries the old IFLA_MASTER. */
     if (d->master_ifindex == master) {
       reset_port(d);
-      apply_link(d, LINK_CHANGED);
+      apply_link(d, false);
     }
     return 0;
   }
@@ -722,8 +673,8 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   uint32_t new_lower = vlan_demux_lower(&next);
   bool demux_changed =
       old_lower != new_lower || (new_lower && d->vlan_id != next.vlan_id);
-  bool names_changed = added || rename || d->bridge != next.bridge;
-  bool changed = names_changed || vlans || forwarding_changed(d, &next);
+  bool changed = added || rename || d->bridge != next.bridge || vlans ||
+                 forwarding_changed(d, &next);
   bool hardware = d->lower_ifindex != next.lower_ifindex || d->dsa != next.dsa;
 
   *d = next;
@@ -733,12 +684,9 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     if (new_lower && new_lower != old_lower)
       invalidate_lower(new_lower);
   }
-  if (added) {
-    hooks_device(d, false);
-    apply_link(d, LINK_ADDED);
-  } else if (changed) {
-    apply_link(d, names_changed ? NAMES_CHANGED : LINK_CHANGED);
-  } else if (hardware)
+  if (changed)
+    apply_link(d, added);
+  else if (hardware)
     flow_recheck_offload();
   return 0;
 }
@@ -765,6 +713,6 @@ int topology_message(struct nlmsghdr *msg, bool dump) {
   if (ret < 0)
     return ret;
   if (ret && !dump)
-    apply_link(d, LINK_CHANGED);
+    apply_link(d, false);
   return 0;
 }

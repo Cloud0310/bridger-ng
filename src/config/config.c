@@ -120,7 +120,7 @@ static void config_apply(struct base_config *cfg) {
   if (tx_changed || rx_changed)
     flow_local_changed(tx_changed, rx_changed);
   if (tx_changed || list_changed)
-    topology_config_changed(tx_changed);
+    topology_config_changed();
 }
 
 int config_load(void) {
@@ -176,7 +176,7 @@ int config_set_blacklist(const char *name, struct blob_attr *devices) {
     named[i].devices = copy;
   }
 
-  topology_config_changed(false);
+  topology_config_changed();
   return 0;
 }
 

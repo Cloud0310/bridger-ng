@@ -5,4 +5,8 @@ void bridger_bpf_stop(void);
 int bpf_install(const struct bridger_flow_key *key,
                 const struct bridger_offload_flow *action);
 int bpf_remove(const struct bridger_flow_key *key);
-int bpf_device(struct device *dev);
+struct tc_program {
+  int fd;
+  uint32_t id;
+};
+const struct tc_program *bpf_hook(bool bridge_tx);

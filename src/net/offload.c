@@ -283,7 +283,7 @@ static void install(unsigned slot, const struct decision *d) {
   if (r->blocked)
     return;
 
-  err = hooks_prepare(r->ingress.ifindex);
+  err = hooks_prepare(r->ingress);
   if (!err) {
     if (!next_id)
       next_id = (now_ms() << 16) | (uint16_t)getpid();

@@ -23,7 +23,6 @@
 #include "config/config.h"
 #include "flow-abi.h"
 #include "net/bpf.h"
-#include "net/hooks.h"
 #include "net/netlink.h"
 #include "net/offload.h"
 

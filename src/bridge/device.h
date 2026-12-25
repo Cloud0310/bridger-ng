@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flow-abi.h"
+#include "net/hooks.h"
 #include <linux/netlink.h>
 #include <net/if.h>
 #include <netinet/if_ether.h>
@@ -29,7 +30,8 @@ struct device {
   uint16_t vlan_proto, pvid, vlan_id;
   struct vlan *vlans;
   size_t n_vlans;
-  bool blacklisted, refresh;
+  bool blacklisted;
+  struct hook_state hooks;
   bool seen; /* Present in the link dump. */
 };
 
@@ -42,11 +44,11 @@ static inline bool bridge_vlan_supported(const struct device *br) {
 }
 
 /* All pointers are borrowed until the next topology update. */
+struct device *device_list(size_t *length);
 struct device *device_get(uint32_t ifindex);
 struct device *device_resolve(struct dev_ref ref);
 struct device *device_bridge(const struct device *dev); /* self for bridge */
 bool device_same_switch(const struct device *a, const struct device *b);
-bool device_vlan_upper(const struct device *dev, uint16_t vid);
 int device_vid(const struct device *dev, const struct bridger_flow_key *key);
 int device_output(const struct device *dev, uint16_t vid,
                   const struct bridger_flow_key *key,
@@ -55,5 +57,5 @@ int device_output(const struct device *dev, uint16_t vid,
 void topology_begin(void);
 int topology_message(struct nlmsghdr *msg, bool dump);
 void topology_ready(void);
-void topology_config_changed(bool tx_changed);
+void topology_config_changed(void);
 void topology_stop(void);
