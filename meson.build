@@ -13,24 +13,10 @@ if debug
                              link_args: [sanitize])
 endif
 
-add_project_arguments(
-  ['-D_GNU_SOURCE'] + cc.get_supported_arguments([
-    '-ffunction-sections',
-    '-fdata-sections',
-  ]),
-  language: 'c',
-)
-add_project_link_arguments(
-  cc.get_supported_link_arguments([
-    '-Wl,--gc-sections',
-    '-Wl,--as-needed',
-  ]),
-  language: 'c',
-)
+add_project_arguments('-D_GNU_SOURCE', language: 'c')
 deps += [
   declare_dependency(include_directories: include_directories('src', 'include')),
-  dependency('libnl-tiny'),
-  dependency('libbpf', version: '>=1.5', static: get_option('static_libbpf')),
+  dependency('libnl-tiny'), dependency('libbpf', version: '>=1.5'),
   cc.find_library('ubox'), cc.find_library('ubus'), cc.find_library('uci'),
 ]
 core = static_library('control',
