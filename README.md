@@ -103,9 +103,17 @@ Linux 6.12 的 `RTM_DELTFILTER` 按位置删除，不支持原子身份核对。
 - `set_device_config` 的 `name` 指定入口，`redirect` 指定固定上游；
   只传 `name` 撤销该入口的固定上游。上游暂时消失时不解除隔离。
   未开启 VLAN 过滤时，Linux 的 `NTF_USE` 源学习除 VID 0 外还会更新端口已配置的成员 VLAN。
-- MAT 用 `set_device_config` 指定 STA 名和 `client_bridge` 对象，
-  如 `{"name":"sta0","client_bridge":{"port":"proxy0","bridge":"br-lan"}}`。
-  `port` 是新建的 TAP，`bridge` 可选。DHCPv4 请求固定设置广播标志，保留客户端
+- MAT 默认编译并安装，无需功能开关。`mat_status` 中的 `client_bridge` 为空表示没有
+  配置实例。仅在需要通过三地址无线客户端（STA）桥接下游设备时配置，不要填写 AP 接口。
+  例如，指定已有的 STA、新建的 TAP 名及可选的网桥：
+
+  ```sh
+  ubus call bridger set_device_config '{"name":"sta0","client_bridge":{"port":"proxy0","bridge":"br-lan"}}'
+  ubus call bridger mat_status
+  ```
+
+  实例生效时会改变 STA 的 IPv6 设置和转发路径，因此不自动选择接口。
+  DHCPv4 请求固定设置广播标志，保留客户端
   原始 `chaddr` 和 Option 61。IPv6 支持 ND 与 DHCPv6 地址租约，
   不支持 DHCPv6-PD；`mat_status` 报告精确地址绑定，不再包含 `prefixes`。
   MAT 只承载无标签业务帧。下行恢复后重新进入 TAP，先执行入口策略，
