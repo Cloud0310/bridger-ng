@@ -105,9 +105,11 @@ static unsigned int first_free_slot(void) {
 
 void flow_candidate(const struct bridger_flow_key *key) {
   struct fdb_result r;
+  unsigned int slot = ARRAY_SIZE(slots);
+  bool full = used == ARRAY_SIZE(slots);
 
-  if (!netlink_ready() || used == ARRAY_SIZE(slots) || key->vid >= VID_MASK ||
-      key->path > PATH_TX || ((key->src[0] | key->dest[0]) & 1) ||
+  if (!netlink_ready() || key->vid >= VID_MASK || key->path > PATH_TX ||
+      ((key->src[0] | key->dest[0]) & 1) ||
       !memcmp(key->src, key->dest, ETH_ALEN) ||
       (key->path == PATH_TX && !bridge_local_tx))
     return;
@@ -123,9 +125,17 @@ void flow_candidate(const struct bridger_flow_key *key) {
     return;
 
   for_each_flow_slot(i, w, active[w]) {
-    if (!memcmp(key, &slots[i].key, sizeof(*key)))
+    const struct decision *f = &slots[i];
+    if (!memcmp(key, &f->key, sizeof(*key)))
       return;
+    /* Only a full table may trade a cached PASS for acceleration. */
+    if (full && f->action.kind == FLOW_PASS)
+      slot = i;
   }
+  if (!full)
+    slot = first_free_slot();
+  if (slot == ARRAY_SIZE(slots))
+    return;
 
   /* Bridge TX already identifies the local source. */
   if (src != br && (!fdb_query(br->id, vid, key->src, &r) || r.local ||
@@ -142,7 +152,11 @@ void flow_candidate(const struct bridger_flow_key *key) {
                        .local = r.local};
   if (!decide(&d))
     return;
-  unsigned int slot = first_free_slot();
+  if (full) {
+    if (d.action.kind == FLOW_PASS)
+      return;
+    retire(slot);
+  }
   if (bpf_install(&d.key, &d.action))
     return;
   slots[slot] = d;
