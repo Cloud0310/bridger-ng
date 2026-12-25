@@ -202,12 +202,25 @@ static void remove_device(struct device *d) {
   }
 }
 
-static void apply_link(struct device *changed, bool added) {
-  update_device(changed, added ? NEW_DEVICE : LINK_CHANGED);
+static bool affects_offload(const struct device *d) {
+  if (d->bridge || d->master_ifindex)
+    return true;
   for (size_t i = 0; i < count; i++)
-    if (devices[i].master_ifindex == changed->id.ifindex)
-      update_device(&devices[i], CHECK_CONFIG);
-  flow_recheck_offload();
+    if (devices[i].dsa && devices[i].lower_ifindex == d->id.ifindex)
+      return true;
+  return false;
+}
+
+static void apply_link(struct device *changed, enum change change,
+                       bool was_bridge, uint32_t old_master) {
+  update_device(changed, change);
+  if (changed->bridge || was_bridge) {
+    for (size_t i = 0; i < count; i++)
+      if (devices[i].master_ifindex == changed->id.ifindex)
+        update_device(&devices[i], CHECK_CONFIG);
+  }
+  if (was_bridge || old_master || affects_offload(changed))
+    flow_recheck_offload();
 }
 
 void topology_begin(void) {
@@ -457,7 +470,6 @@ static int read_link(struct device *d, struct nlattr **a) {
   struct nlattr *data = info[IFLA_INFO_DATA];
   d->bridge = kind && !nla_strcmp(kind, "bridge");
   d->dsa = kind && !nla_strcmp(kind, "dsa");
-  d->untag_bridge_pvid = d->dsa && dsa_untags_bridge_pvid(d->ifname);
   d->vlan = kind && !nla_strcmp(kind, "vlan");
   d->vlan_id = 0;
   d->vlan_enabled = d->mst = false;
@@ -518,8 +530,10 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   struct device *d = device_get(ifi->ifi_index);
   if (msg->nlmsg_type == RTM_DELLINK && !bridge_msg) {
     if (d) {
+      bool recheck = affects_offload(d);
       remove_device(d);
-      flow_recheck_offload();
+      if (recheck)
+        flow_recheck_offload();
     }
     return 0;
   }
@@ -533,7 +547,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     /* Bridge DELLINK still carries the old IFLA_MASTER. */
     if (d->master_ifindex == master) {
       reset_port(d);
-      apply_link(d, false);
+      apply_link(d, LINK_CHANGED, d->bridge, master);
     }
     return 0;
   }
@@ -557,7 +571,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     memcpy(next.addr, nla_data(a[IFLA_ADDRESS]), ETH_ALEN);
   else if (!bridge_msg)
     memset(next.addr, 0, ETH_ALEN);
-  bool rename = !dump && d && strcmp(d->ifname, next.ifname);
+  bool rename = d && strcmp(d->ifname, next.ifname);
 
   if (bridge_msg) {
     if (a[IFLA_PROTINFO] && read_port(&next, a[IFLA_PROTINFO]))
@@ -567,6 +581,11 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   }
 
   bool added = !d;
+  if (!next.dsa)
+    next.untag_bridge_pvid = false;
+  else if (added || !d->dsa || rename || (dump && !bridge_msg))
+    next.untag_bridge_pvid = dsa_untags_bridge_pvid(next.ifname);
+
   if (added) {
     d = discover(ifi->ifi_index);
     if (!d)
@@ -582,6 +601,8 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     return 0;
   }
 
+  bool was_bridge = d->bridge;
+  uint32_t old_master = d->master_ifindex;
   uint32_t old_lower = vlan_demux_lower(d);
   uint32_t new_lower = vlan_demux_lower(&next);
   bool demux_changed =
@@ -598,8 +619,8 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
       invalidate_lower(new_lower);
   }
   if (changed)
-    apply_link(d, added);
-  else if (hardware)
+    apply_link(d, added ? NEW_DEVICE : LINK_CHANGED, was_bridge, old_master);
+  else if (hardware && affects_offload(d))
     flow_recheck_offload();
   return 0;
 }
@@ -626,6 +647,6 @@ int topology_message(struct nlmsghdr *msg, bool dump) {
   if (ret < 0)
     return ret;
   if (ret && !dump)
-    apply_link(d, false);
+    apply_link(d, LINK_CHANGED, d->bridge, d->master_ifindex);
   return 0;
 }
