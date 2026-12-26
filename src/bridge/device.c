@@ -274,40 +274,33 @@ void topology_stop(void) {
   capacity = 0;
 }
 
-/* VLANDB may span multiple messages. Read the device's runs until the
- * first edit. Only the batch's own buffer may be written or freed. */
+/* VLANDB may span multiple messages. Apply each message to a private
+ * copy of the device's runs before publishing the complete update. */
 struct vlan_batch {
-  const struct vlan *runs;
-  struct vlan *buf;
+  struct vlan *runs;
   size_t n, capacity;
   uint16_t pvid;
 };
 
 static int splice_runs(struct vlan_batch *b, size_t lo, size_t hi,
                        const struct vlan *part, size_t n) {
-  const struct vlan *v = b->runs;
   size_t count = b->n - (hi - lo) + n;
   if (count > b->capacity) {
     size_t cap = b->capacity * 2;
-    if (count > cap)
+    if (cap < count)
       cap = count;
     if (cap >= VID_LIMIT)
       cap = VID_LIMIT - 1;
-    struct vlan *p = reallocarray(NULL, cap, sizeof(*p));
+    struct vlan *p = reallocarray(b->runs, cap, sizeof(*p));
     if (!p)
       return -ENOMEM;
-    if (lo)
-      memcpy(p, v, lo * sizeof(*p));
-    if (hi < b->n)
-      memcpy(p + lo + n, v + hi, (b->n - hi) * sizeof(*p));
-    free(b->buf);
-    b->runs = b->buf = p;
+    b->runs = p;
     b->capacity = cap;
-  } else if (hi < b->n && lo + n != hi) {
-    memmove(b->buf + lo + n, v + hi, (b->n - hi) * sizeof(*v));
   }
+  if (hi < b->n && lo + n != hi)
+    memmove(b->runs + lo + n, b->runs + hi, (b->n - hi) * sizeof(*b->runs));
   if (n)
-    memcpy(b->buf + lo, part, n * sizeof(*part));
+    memcpy(b->runs + lo, part, n * sizeof(*part));
   b->n = count;
   return 0;
 }
@@ -397,26 +390,31 @@ static int decode_vlans(struct vlan_batch *batch, struct nlmsghdr *msg) {
 }
 
 static int vlan_events(struct device *d, struct nlmsghdr *msg) {
-  struct vlan_batch b = {.runs = d->vlans, .n = d->n_vlans, .pvid = d->pvid};
-  int ret = decode_vlans(&b, msg);
-
-  if (!ret) {
-    if (d->pvid != b.pvid) {
-      d->pvid = b.pvid;
-      ret = 1;
-    }
-    if (b.n != d->n_vlans ||
-        (b.buf && b.n && memcmp(b.buf, d->vlans, b.n * sizeof(*b.buf)))) {
-      free(d->vlans);
-      d->vlans = b.n ? b.buf : NULL;
-      d->n_vlans = b.n;
-      if (b.n)
-        b.buf = NULL; /* transferred */
-      ret = 1;
-    }
+  struct vlan_batch b = {
+      .n = d->n_vlans, .capacity = d->n_vlans, .pvid = d->pvid};
+  if (b.n) {
+    b.runs = malloc(b.n * sizeof(*b.runs));
+    if (!b.runs)
+      return -ENOMEM;
+    memcpy(b.runs, d->vlans, b.n * sizeof(*b.runs));
   }
-  free(b.buf);
-  return ret;
+
+  int err = decode_vlans(&b, msg);
+  if (err || (b.pvid == d->pvid && b.n == d->n_vlans &&
+              (!b.n || !memcmp(b.runs, d->vlans, b.n * sizeof(*b.runs))))) {
+    free(b.runs);
+    return err;
+  }
+
+  free(d->vlans);
+  if (!b.n) {
+    free(b.runs);
+    b.runs = NULL;
+  }
+  d->vlans = b.runs;
+  d->n_vlans = b.n;
+  d->pvid = b.pvid;
+  return 1;
 }
 
 static int read_port(struct device *d, struct nlattr *data) {
