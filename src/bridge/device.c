@@ -163,20 +163,35 @@ static void invalidate_lower(uint32_t ifindex) {
     flow_invalidate(lower->id);
 }
 
-enum change { NEW_DEVICE, LINK_CHANGED, CHECK_CONFIG };
-
-/* A bridge rename affects member blacklists. MST and the VLAN protocol
- * can change hook eligibility without changing a single port attribute. */
-static bool update_device(struct device *d, enum change change) {
-  struct device *br = device_bridge(d);
+static bool update_blacklist(struct device *d, const struct device *br) {
   bool blocked = config_blocked(d->ifname, br ? br->ifname : NULL);
   bool changed = blocked != d->blacklisted;
   d->blacklisted = blocked;
-  if (change == LINK_CHANGED || (change == CHECK_CONFIG && changed))
-    flow_invalidate(d->id);
-  hooks_update(d, !blocked && br && !br->mst && bridge_vlan_supported(br) &&
-                      (!d->bridge || bridge_local_tx));
   return changed;
+}
+
+static bool hook_enabled(const struct device *d, const struct device *br) {
+  return !d->blacklisted && br && !br->mst && bridge_vlan_supported(br) &&
+         (!d->bridge || bridge_local_tx);
+}
+
+/* A bridge rename affects member blacklists. MST and the VLAN protocol
+ * can change hook eligibility without changing a single port attribute. */
+static bool recheck_config(struct device *d) {
+  struct device *br = device_bridge(d);
+  bool changed = update_blacklist(d, br);
+  if (changed)
+    flow_invalidate(d->id);
+  hooks_update(d, hook_enabled(d, br));
+  return changed;
+}
+
+static void refresh_link(struct device *d, bool added) {
+  struct device *br = device_bridge(d);
+  update_blacklist(d, br);
+  if (!added)
+    flow_invalidate(d->id);
+  hooks_update(d, hook_enabled(d, br));
 }
 
 static void remove_device(struct device *d) {
@@ -200,7 +215,7 @@ static void remove_device(struct device *d) {
       continue;
     reset_port(child);
     if (!syncing)
-      update_device(child, LINK_CHANGED);
+      refresh_link(child, false);
   }
 }
 
@@ -213,15 +228,15 @@ static bool affects_offload(const struct device *d) {
   return false;
 }
 
-static void apply_link(struct device *changed, enum change change,
-                       bool was_bridge, uint32_t old_master) {
-  update_device(changed, change);
-  if (changed->bridge || was_bridge) {
+static void apply_link(struct device *d, bool added, bool was_bridge,
+                       uint32_t old_master) {
+  refresh_link(d, added);
+  if (d->bridge || was_bridge) {
     for (size_t i = 0; i < count; i++)
-      if (devices[i].master_ifindex == changed->id.ifindex)
-        update_device(&devices[i], CHECK_CONFIG);
+      if (devices[i].master_ifindex == d->id.ifindex)
+        recheck_config(&devices[i]);
   }
-  if (was_bridge || old_master || affects_offload(changed))
+  if (was_bridge || old_master || affects_offload(d))
     flow_recheck_offload();
 }
 
@@ -243,7 +258,7 @@ void topology_ready(void) {
     bool was_attached = d->hooks.attached;
     d->id.generation = ++generation;
     d->hooks = (struct hook_state){};
-    update_device(d, NEW_DEVICE);
+    refresh_link(d, true);
     if (was_attached && !d->hooks.attached) {
       d->hooks.attached = true;
       hooks_update(d, false);
@@ -259,7 +274,7 @@ void topology_config_changed(void) {
 
   bool changed = false;
   for (size_t i = 0; i < count; i++)
-    if (update_device(&devices[i], CHECK_CONFIG))
+    if (recheck_config(&devices[i]))
       changed = true;
   /* A DSA conduit can be blacklisted independently of its user ports. */
   if (changed)
@@ -586,7 +601,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
     /* Bridge DELLINK still carries the old IFLA_MASTER. */
     if (d->master_ifindex == master) {
       reset_port(d);
-      apply_link(d, LINK_CHANGED, d->bridge, master);
+      apply_link(d, false, d->bridge, master);
     }
     return 0;
   }
@@ -657,7 +672,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
       invalidate_lower(new_lower);
   }
   if (changed)
-    apply_link(d, added ? NEW_DEVICE : LINK_CHANGED, was_bridge, old_master);
+    apply_link(d, added, was_bridge, old_master);
   else if (hardware && affects_offload(d))
     flow_recheck_offload();
   return 0;
@@ -685,6 +700,6 @@ int topology_message(struct nlmsghdr *msg, bool dump) {
   if (ret < 0)
     return ret;
   if (ret && !dump)
-    apply_link(d, LINK_CHANGED, d->bridge, d->master_ifindex);
+    apply_link(d, false, d->bridge, d->master_ifindex);
   return 0;
 }
