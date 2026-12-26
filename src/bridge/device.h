@@ -13,9 +13,10 @@ struct dev_ref {
 };
 
 struct vlan {
-  uint16_t vid;
-  bool untagged, forwarding;
+  uint16_t first;
+  uint16_t last : 12, flags : 4;
 };
+static_assert(sizeof(struct vlan) == 4);
 
 struct device {
   struct dev_ref id;

@@ -49,21 +49,29 @@ bool device_same_switch(const struct device *a, const struct device *b) {
          !memcmp(a->phys_switch_id, b->phys_switch_id, a->phys_switch_id_len);
 }
 
-static const struct vlan *device_vlan(const struct device *dev, uint16_t vid) {
-  size_t lo = 0, hi = dev->n_vlans;
+/* Sorted, disjoint runs. PVID is a property of the port, not a run
+ * boundary. The first run ending at or after vid may start after a gap. */
+enum { MEMBER = 1, UNTAG = 2, BLOCKED = 4 };
 
-  while (lo < hi) {
-    size_t mid = lo + (hi - lo) / 2;
-    const struct vlan *v = &dev->vlans[mid];
+static size_t vlan_pos(const struct vlan *v, size_t n, uint16_t vid) {
+  size_t lo = 0;
 
-    if (v->vid == vid)
-      return v;
-    if (v->vid < vid)
+  while (lo < n) {
+    size_t mid = lo + (n - lo) / 2;
+    if (v[mid].last < vid)
       lo = mid + 1;
     else
-      hi = mid;
+      n = mid;
   }
-  return NULL;
+  return lo;
+}
+
+static const struct vlan *device_vlan(const struct device *dev, uint16_t vid) {
+  size_t i = vlan_pos(dev->vlans, dev->n_vlans, vid);
+  if (i == dev->n_vlans || dev->vlans[i].first > vid ||
+      (dev->vlans[i].flags & BLOCKED))
+    return NULL;
+  return &dev->vlans[i];
 }
 
 static uint32_t vlan_demux_lower(const struct device *upper) {
@@ -96,8 +104,8 @@ int device_vid(const struct device *dev, const struct bridger_flow_key *key) {
     return 0;
 
   /* Priority-tagged VID 0 selects the PVID just like untagged input. */
-  const struct vlan *v = device_vlan(dev, key->vid ? key->vid : dev->pvid);
-  return v && v->forwarding ? v->vid : -1;
+  uint16_t vid = key->vid ? key->vid : dev->pvid;
+  return device_vlan(dev, vid) ? vid : -1;
 }
 
 int device_output(const struct device *dev, uint16_t vid,
@@ -114,10 +122,10 @@ int device_output(const struct device *dev, uint16_t vid,
   }
 
   const struct vlan *v = device_vlan(dev, vid);
-  if (!v || !v->forwarding)
+  if (!v)
     return -1;
-  action->tag = v->untagged ? TAG_NONE : TAG_Q;
-  action->vid = v->untagged ? 0 : vid;
+  action->tag = v->flags & UNTAG ? TAG_NONE : TAG_Q;
+  action->vid = action->tag ? vid : 0;
   return 0;
 }
 
@@ -272,56 +280,42 @@ void topology_stop(void) {
   capacity = 0;
 }
 
-/* Decode one message into scratch space. Only the compact sorted members
- * survive the callback. VLANDB can span many messages. */
-enum { MEMBER = 1, UNTAG = 2, BLOCKED = 4 };
-
+/* VLANDB may span multiple messages. Read the device's runs until the
+ * first edit. Only the batch's own buffer may be written or freed. */
 struct vlan_batch {
-  uint8_t bits[VID_LIMIT];
-  uint16_t last, pvid;
+  const struct vlan *runs;
+  struct vlan *buf;
+  size_t n, capacity;
+  uint16_t pvid;
 };
 
-static uint8_t vlan_bits(const struct vlan *v) {
-  return MEMBER | (v->untagged ? UNTAG : 0) | (v->forwarding ? 0 : BLOCKED);
-}
-
-static int commit_vlans(struct device *d, const struct vlan_batch *batch) {
-  size_t n = 0;
-  bool changed = d->pvid != batch->pvid;
-
-  for (unsigned vid = 1; vid <= batch->last; vid++) {
-    uint8_t f = batch->bits[vid];
-    if (!(f & MEMBER))
-      continue;
-    if (!changed && (n >= d->n_vlans || d->vlans[n].vid != vid ||
-                     vlan_bits(&d->vlans[n]) != f))
-      changed = true;
-    n++;
-  }
-  if (!changed && n == d->n_vlans)
-    return 0;
-  if (!n) {
-    free(d->vlans);
-    d->vlans = NULL;
-  } else if (n != d->n_vlans) {
-    struct vlan *p = reallocarray(d->vlans, n, sizeof(*p));
+static int splice_runs(struct vlan_batch *b, size_t lo, size_t hi,
+                       const struct vlan *part, size_t n) {
+  const struct vlan *v = b->runs;
+  size_t count = b->n - (hi - lo) + n;
+  if (count > b->capacity) {
+    size_t cap = b->capacity * 2;
+    if (count > cap)
+      cap = count;
+    if (cap >= VID_LIMIT)
+      cap = VID_LIMIT - 1;
+    struct vlan *p = reallocarray(NULL, cap, sizeof(*p));
     if (!p)
       return -ENOMEM;
-    d->vlans = p;
+    if (lo)
+      memcpy(p, v, lo * sizeof(*p));
+    if (hi < b->n)
+      memcpy(p + lo + n, v + hi, (b->n - hi) * sizeof(*p));
+    free(b->buf);
+    b->runs = b->buf = p;
+    b->capacity = cap;
+  } else if (hi < b->n && lo + n != hi) {
+    memmove(b->buf + lo + n, v + hi, (b->n - hi) * sizeof(*v));
   }
-  d->pvid = batch->pvid;
-  d->n_vlans = 0;
-  for (unsigned vid = 1; vid <= batch->last; vid++) {
-    uint8_t f = batch->bits[vid];
-    if (!(f & MEMBER))
-      continue;
-    d->vlans[d->n_vlans++] = (struct vlan){
-        .vid = vid,
-        .untagged = f & UNTAG,
-        .forwarding = !(f & BLOCKED),
-    };
-  }
-  return 1;
+  if (n)
+    memcpy(b->buf + lo, part, n * sizeof(*part));
+  b->n = count;
+  return 0;
 }
 
 static int set_range(struct vlan_batch *b, uint16_t first, uint16_t last,
@@ -337,27 +331,50 @@ static int set_range(struct vlan_batch *b, uint16_t first, uint16_t last,
   }
   if (flags & BRIDGE_VLAN_INFO_UNTAGGED)
     bits |= UNTAG;
-  memset(b->bits + first, bits, last - first + 1);
-  if (last > b->last)
-    b->last = last;
-  return 0;
+
+  const struct vlan *v = b->runs;
+  size_t lo = vlan_pos(v, b->n, first), hi = lo;
+  while (hi < b->n && v[hi].first <= last)
+    hi++;
+  if (!bits && lo == hi)
+    return 0;
+  if (bits && lo < hi && v[lo].first <= first && v[lo].last >= last &&
+      v[lo].flags == bits)
+    return 0;
+
+  /* Include equal neighbours in the splice. Only the two boundary
+   * fragments can survive an overwrite or deletion. */
+  if (lo && v[lo - 1].last + 1 == first && v[lo - 1].flags == bits)
+    lo--;
+  if (hi < b->n && v[hi].first == last + 1 && v[hi].flags == bits)
+    hi++;
+  struct vlan part[3];
+  size_t n = 0;
+  if (lo < hi && v[lo].first < first) {
+    if (v[lo].flags == bits)
+      first = v[lo].first;
+    else
+      part[n++] = (struct vlan){v[lo].first, first - 1, v[lo].flags};
+  }
+  if (lo < hi && v[hi - 1].last > last && v[hi - 1].flags == bits)
+    last = v[hi - 1].last;
+  if (bits)
+    part[n++] = (struct vlan){first, last, bits};
+  if (lo < hi && v[hi - 1].last > last)
+    part[n++] = (struct vlan){last + 1, v[hi - 1].last, v[hi - 1].flags};
+
+  return splice_runs(b, lo, hi, part, n);
 }
 
-static int vlan_events(struct device *d, struct nlmsghdr *msg) {
+static int decode_vlans(struct vlan_batch *batch, struct nlmsghdr *msg) {
   static const struct nla_policy policy[BRIDGE_VLANDB_ENTRY_MAX + 1] = {
       [BRIDGE_VLANDB_ENTRY_INFO] = {.minlen = sizeof(struct bridge_vlan_info)},
       [BRIDGE_VLANDB_ENTRY_RANGE] = {.type = NLA_U16},
       [BRIDGE_VLANDB_ENTRY_STATE] = {.type = NLA_U8},
   };
-  struct vlan_batch batch = {.pvid = d->pvid};
   struct nlattr *attr;
   int rem;
 
-  for (size_t i = 0; i < d->n_vlans; i++) {
-    const struct vlan *v = &d->vlans[i];
-    batch.bits[v->vid] = vlan_bits(v);
-    batch.last = v->vid;
-  }
   nlmsg_for_each_attr(attr, msg, sizeof(struct br_vlan_msg), rem) {
     struct nlattr *a[BRIDGE_VLANDB_ENTRY_MAX + 1];
     if (nla_type(attr) != BRIDGE_VLANDB_ENTRY)
@@ -377,10 +394,35 @@ static int vlan_events(struct device *d, struct nlmsghdr *msg) {
       if (state && nla_get_u8(state) != BR_STATE_FORWARDING)
         bits |= BLOCKED;
     }
-    if (set_range(&batch, v->vid, end ? nla_get_u16(end) : v->vid, flags, bits))
-      return -EBADMSG;
+    int err =
+        set_range(batch, v->vid, end ? nla_get_u16(end) : v->vid, flags, bits);
+    if (err)
+      return err;
   }
-  return rem ? -EBADMSG : commit_vlans(d, &batch);
+  return rem ? -EBADMSG : 0;
+}
+
+static int vlan_events(struct device *d, struct nlmsghdr *msg) {
+  struct vlan_batch b = {.runs = d->vlans, .n = d->n_vlans, .pvid = d->pvid};
+  int ret = decode_vlans(&b, msg);
+
+  if (!ret) {
+    if (d->pvid != b.pvid) {
+      d->pvid = b.pvid;
+      ret = 1;
+    }
+    if (b.n != d->n_vlans ||
+        (b.buf && b.n && memcmp(b.buf, d->vlans, b.n * sizeof(*b.buf)))) {
+      free(d->vlans);
+      d->vlans = b.n ? b.buf : NULL;
+      d->n_vlans = b.n;
+      if (b.n)
+        b.buf = NULL; /* transferred */
+      ret = 1;
+    }
+  }
+  free(b.buf);
+  return ret;
 }
 
 static int read_port(struct device *d, struct nlattr *data) {
