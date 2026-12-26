@@ -160,8 +160,10 @@ struct nl_msg *netlink_message(int type, int flags, void *header, size_t size) {
   return outgoing;
 }
 
-static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
-                   int (*dump)(struct nlmsghdr *, void *), void *ctx, void *buf,
+enum request_mode { REQUEST_ACK, REQUEST_GET, REQUEST_DUMP };
+
+static int request(struct nl_msg *msg, enum request_mode mode,
+                   void (*get)(struct nlmsghdr *, void *), void *ctx, void *buf,
                    size_t size) {
   struct sockaddr_nl kernel = {.nl_family = AF_NETLINK};
   struct nlmsghdr *h = nlmsg_hdr(msg);
@@ -172,9 +174,9 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
   h->nlmsg_pid = port;
   h->nlmsg_seq = id;
   h->nlmsg_flags = (h->nlmsg_flags & ~NLM_F_ACK) | NLM_F_REQUEST;
-  if (dump)
+  if (mode == REQUEST_DUMP)
     h->nlmsg_flags |= NLM_F_DUMP;
-  else if (!get)
+  else if (mode == REQUEST_ACK)
     h->nlmsg_flags |= NLM_F_ACK;
 
   ssize_t n = sendto(cmd, h, h->nlmsg_len, 0, (struct sockaddr *)&kernel,
@@ -199,7 +201,7 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
         return ack_error(h);
       if (h->nlmsg_flags & NLM_F_DUMP_INTR)
         interrupted = true;
-      if (dump && h->nlmsg_type == NLMSG_DONE) {
+      if (mode == REQUEST_DUMP && h->nlmsg_type == NLMSG_DONE) {
         int status;
         if (!nlmsg_valid_hdr(h, sizeof(status)))
           return -EBADMSG;
@@ -210,12 +212,12 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
       }
       if (h->nlmsg_type < NLMSG_MIN_TYPE)
         continue;
-      if (get) {
+      if (mode == REQUEST_GET) {
         get(h, ctx);
         return 0;
       }
-      if (dump) {
-        int ret = dump(h, ctx);
+      if (mode == REQUEST_DUMP) {
+        int ret = topology_message(h, true);
         if (!error)
           error = ret;
       }
@@ -228,21 +230,14 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
 int netlink_do(struct nl_msg *msg) {
   alignas(8) unsigned char buf[CMD_BUF_SIZE];
 
-  return request(msg, NULL, NULL, NULL, buf, sizeof(buf));
+  return request(msg, REQUEST_ACK, NULL, NULL, buf, sizeof(buf));
 }
 
 int netlink_get(struct nl_msg *msg, void (*cb)(struct nlmsghdr *, void *),
                 void *ctx) {
   alignas(8) unsigned char buf[CMD_BUF_SIZE];
 
-  return request(msg, cb, NULL, ctx, buf, sizeof(buf));
-}
-
-int netlink_dump(struct nl_msg *msg, int (*cb)(struct nlmsghdr *, void *),
-                 void *ctx) {
-  alignas(8) unsigned char buf[DUMP_BUF_SIZE];
-
-  return request(msg, NULL, cb, ctx, buf, sizeof(buf));
+  return request(msg, REQUEST_GET, cb, ctx, buf, sizeof(buf));
 }
 
 bool netlink_ready(void) { return ready && !stopping; }
@@ -333,13 +328,13 @@ static void readable(struct uloop_fd *fd, unsigned int events) {
     discard_notices();
 }
 
-static int sync_reply(struct nlmsghdr *h, void *ctx) {
-  return topology_message(h, true);
-}
-
 static int dump_topology(int type, void *data, size_t size) {
+  alignas(8) unsigned char buf[DUMP_BUF_SIZE];
   struct nl_msg *msg = netlink_message(type, 0, data, size);
-  return msg ? netlink_dump(msg, sync_reply, NULL) : -ENOMEM;
+
+  if (!msg)
+    return -ENOMEM;
+  return request(msg, REQUEST_DUMP, NULL, NULL, buf, sizeof(buf));
 }
 
 static void sync_topology(struct uloop_timeout *t) {
