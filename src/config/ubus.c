@@ -11,6 +11,8 @@ static int reload(struct ubus_context *ctx, struct ubus_object *obj,
     return UBUS_STATUS_OK;
   case -EINVAL:
     return UBUS_STATUS_INVALID_ARGUMENT;
+  case -ENOENT:
+    return UBUS_STATUS_NOT_FOUND;
   case -ENOMEM:
     return UBUS_STATUS_NO_MEMORY;
   default:

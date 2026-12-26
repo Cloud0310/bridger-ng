@@ -48,7 +48,16 @@ static int read_base(struct uci_context *ctx, struct base_config *cfg) {
   int err = uci_load(ctx, "bridger", &pkg);
   if (err) {
     uci_perror(ctx, "bridger-ng");
-    return err == UCI_ERR_MEM ? -ENOMEM : -EINVAL;
+    switch (err) {
+    case UCI_ERR_MEM:
+      return -ENOMEM;
+    case UCI_ERR_NOTFOUND:
+      return -ENOENT;
+    case UCI_ERR_IO:
+      return -EIO;
+    default:
+      return -EINVAL;
+    }
   }
 
   uci_foreach_element(&pkg->sections, e) {
