@@ -1,46 +1,45 @@
 #include "bridger.h"
 #include <fnmatch.h>
-#include <libubox/blobmsg.h>
-#include <uci.h>
+#include <uci_blob.h>
 
 bool bridger_debug;
 bool bridge_local_tx, bridge_local_rx;
-static struct blob_buf base_blacklist;
 
-struct base_config {
-  bool tx, rx;
-  struct blob_buf blacklist;
+enum { CFG_TX, CFG_RX, CFG_BLACKLIST, CFG_MAX };
+
+static const struct blobmsg_policy policy[CFG_MAX] = {
+    [CFG_TX] = {"bridge_local_tx", BLOBMSG_TYPE_BOOL},
+    [CFG_RX] = {"bridge_local_rx", BLOBMSG_TYPE_BOOL},
+    [CFG_BLACKLIST] = {"blacklist", BLOBMSG_TYPE_ARRAY},
 };
+
+static const struct uci_blob_param_list params = {
+    .n_params = CFG_MAX,
+    .params = policy,
+};
+
+struct config {
+  struct blob_buf buf;
+  struct blob_attr *tb[CFG_MAX];
+};
+
+static struct config active;
 
 bool config_blocked(const char *name, const char *bridge) {
   struct blob_attr *cur;
   size_t rem;
 
-  blobmsg_for_each_attr(cur, base_blacklist.head, rem) {
+  blobmsg_for_each_attr(cur, active.tb[CFG_BLACKLIST], rem) {
     const char *pattern = blobmsg_get_string(cur);
+    if (!*pattern)
+      continue;
     if (!fnmatch(pattern, name, 0) || (bridge && !fnmatch(pattern, bridge, 0)))
       return true;
   }
   return false;
 }
 
-static bool read_switch(struct uci_context *ctx, struct uci_section *s,
-                        const char *name, bool *enabled) {
-  struct uci_option *o = uci_lookup_option(ctx, s, name);
-  if (!o)
-    return true;
-  if (o->type != UCI_TYPE_STRING)
-    return false;
-  if (!strcmp(o->v.string, "1"))
-    *enabled = true;
-  else if (!strcmp(o->v.string, "0"))
-    *enabled = false;
-  else
-    return false;
-  return true;
-}
-
-static int read_base(struct uci_context *ctx, struct base_config *cfg) {
+static int config_read(struct uci_context *ctx, struct config *cfg) {
   struct uci_package *pkg = NULL;
   struct uci_section *defaults = NULL;
   struct uci_element *e;
@@ -71,38 +70,27 @@ static int read_base(struct uci_context *ctx, struct base_config *cfg) {
   if (!defaults)
     return 0;
 
-  if (!read_switch(ctx, defaults, "bridge_local_tx", &cfg->tx) ||
-      !read_switch(ctx, defaults, "bridge_local_rx", &cfg->rx))
-    return -EINVAL;
-
-  struct uci_option *o = uci_lookup_option(ctx, defaults, "blacklist");
-  if (!o)
-    return 0;
-  if (o->type != UCI_TYPE_LIST)
-    return -EINVAL;
-  if (blob_buf_init(&cfg->blacklist, BLOBMSG_TYPE_ARRAY))
+  if (blobmsg_buf_init(&cfg->buf))
     return -ENOMEM;
-  uci_foreach_element(&o->v.list, e) {
-    if (!*e->name)
-      return -EINVAL;
-    if (blobmsg_add_string(&cfg->blacklist, NULL, e->name))
-      return -ENOMEM;
-  }
-  return 0;
+  if (!uci_to_blob(&cfg->buf, defaults, &params))
+    return 0;
+  return blobmsg_parse_attr(policy, CFG_MAX, cfg->tb, cfg->buf.head);
 }
 
-/* All validation and allocation precede publication. The pattern
- * list moves into the active config. */
-static void config_apply(struct base_config *cfg) {
-  bool tx_changed = cfg->tx != bridge_local_tx;
-  bool rx_changed = cfg->rx != bridge_local_rx;
+static void config_apply(struct config *cfg) {
+  struct blob_attr **tb = cfg->tb;
+  bool tx = !tb[CFG_TX] || blobmsg_get_bool(tb[CFG_TX]);
+  bool rx = !tb[CFG_RX] || blobmsg_get_bool(tb[CFG_RX]);
+  bool tx_changed = tx != bridge_local_tx;
+  bool rx_changed = rx != bridge_local_rx;
   bool list_changed =
-      !blob_attr_equal(base_blacklist.head, cfg->blacklist.head);
+      !blob_attr_equal(active.tb[CFG_BLACKLIST], tb[CFG_BLACKLIST]);
 
-  bridge_local_tx = cfg->tx;
-  bridge_local_rx = cfg->rx;
-  blob_buf_free(&base_blacklist);
-  base_blacklist = cfg->blacklist;
+  bridge_local_tx = tx;
+  bridge_local_rx = rx;
+  /* The parsed attributes point into the buffer. Transfer them together. */
+  blob_buf_free(&active.buf);
+  active = *cfg;
 
   if (tx_changed || rx_changed)
     flow_local_changed(tx_changed, rx_changed);
@@ -111,18 +99,18 @@ static void config_apply(struct base_config *cfg) {
 }
 
 int config_load(void) {
-  struct base_config cfg = {.tx = true, .rx = true};
+  struct config cfg = {};
   struct uci_context *ctx = uci_alloc_context();
   if (!ctx)
     return -ENOMEM;
 
-  int err = read_base(ctx, &cfg);
+  int err = config_read(ctx, &cfg);
   if (err)
-    blob_buf_free(&cfg.blacklist);
+    blob_buf_free(&cfg.buf);
   else
     config_apply(&cfg);
   uci_free_context(ctx);
   return err;
 }
 
-void config_free(void) { blob_buf_free(&base_blacklist); }
+void config_free(void) { blob_buf_free(&active.buf); }

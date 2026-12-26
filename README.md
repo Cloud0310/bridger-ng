@@ -41,10 +41,14 @@ make -C sdk package/bridger/compile
 
 ```text
 config defaults
-	option bridge_local_tx '1'   # 加速本机经网桥发出的单播流量（仅接受 0/1，默认 1）
-	option bridge_local_rx '1'   # 加速发往网桥本机的单播流量（仅接受 0/1，默认 1）
+	option bridge_local_tx '1'   # 加速本机经网桥发出的单播流量
+	option bridge_local_rx '1'   # 加速发往网桥本机的单播流量
 	# list blacklist 'lan*'      # 按网卡名或网桥名通配符排除加速
 ```
+
+两个开关按 libuci 的布尔值规则解析：`1`、`true` 开启，`0`、`false` 关闭。未配置、值无法识别或使用 `list` 时，默认开启。
+
+黑名单可用多条 `list blacklist`，每条一个模式；也可以写成 `option blacklist 'lan1 lan2 wlan*'`，用空格或制表符分隔多个模式。空项会被忽略。
 
 - 重载配置：`/etc/init.d/bridger reload`（内部调用 `ubus call bridger reload`）
 - 调试日志：手动运行 `bridger-ng -d` 输出到 stderr
