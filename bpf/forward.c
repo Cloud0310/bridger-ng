@@ -7,7 +7,8 @@
 #include <linux/ipv6.h>
 #include <linux/pkt_cls.h>
 
-#define HOT_FLOW_BUCKETS 16
+#define HOT_FLOW_BITS 4
+#define HOT_FLOW_BUCKETS (1U << HOT_FLOW_BITS)
 
 struct hot_flow {
   struct bridger_flow_key key;
@@ -182,9 +183,11 @@ static __always_inline int accelerate(struct __sk_buff *skb, __u8 path) {
     return TC_ACT_UNSPEC;
 
   __u32 ifindex = skb->ifindex;
-  __u32 idx = ((__u32)eth->dest[2] ^ eth->src[2] ^ ifindex ^
-               (f.tci & VID_MASK) ^ path) &
-              (HOT_FLOW_BUCKETS - 1);
+  /* Mix both MAC suffixes in directional order. A low-bit XOR ignores the
+   * final octet on little-endian targets and aliases sequential clients. */
+  __u32 pair = ((__u32)eth->dest[2] << 16) | eth->src[2];
+  __u32 hash = (pair * 0x9e3779b1U) >> (32 - HOT_FLOW_BITS);
+  __u32 idx = (hash ^ ifindex ^ f.tci ^ path) & (HOT_FLOW_BUCKETS - 1);
 
   /* Keep TCI, tag and path in one register across the array lookup. */
   barrier_var(f.word);
