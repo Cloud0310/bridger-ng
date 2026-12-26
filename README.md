@@ -33,7 +33,7 @@
 make -C sdk package/bridger/compile
 ```
 
-产物为 `/usr/sbin/bridger-ng` 与 `/lib/bpf/bridger-ng-bpf.o`，OpenWrt 服务名、UCI 包名和 ubus 对象名均为 `bridger`。
+产物为 `/usr/sbin/bridger-ng` 与 `/lib/bpf/bridger-ng-bpf.o`，两者共享流表和缓存状态 ABI，升级时须配套更新。OpenWrt 服务名、UCI 包名和 ubus 对象名均为 `bridger`。
 
 ## 配置与运行
 

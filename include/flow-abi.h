@@ -4,7 +4,7 @@
 
 #define BRIDGER_OFFLOAD_FLOWS 256
 
-enum { TAG_NONE, TAG_Q };
+enum { TAG_NONE, TAG_Q, TAG_KEEP }; /* KEEP is output-only in the BPF map. */
 enum { PATH_PORT, PATH_TX };
 enum { FLOW_PASS, FLOW_REDIRECT, FLOW_LOCAL };
 

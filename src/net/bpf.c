@@ -21,7 +21,13 @@ static void bump_gen(void) {
 
 int bpf_install(const struct bridger_flow_key *key,
                 const struct bridger_offload_flow *action) {
-  int err = bpf_map_update_elem(flows, key, action, BPF_ANY);
+  /* The input encapsulation is fixed by the key. Resolve the no-op once,
+   * without changing the explicit output tag needed by Flower. */
+  struct bridger_offload_flow rule = *action;
+  if (rule.kind != FLOW_PASS && rule.tag == key->tag && rule.vid == key->vid)
+    rule.tag = TAG_KEEP;
+
+  int err = bpf_map_update_elem(flows, key, &rule, BPF_ANY);
   if (!err)
     bump_gen();
   return err;

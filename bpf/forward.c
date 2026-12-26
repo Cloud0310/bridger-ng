@@ -227,7 +227,7 @@ static __always_inline int accelerate(struct __sk_buff *skb, __u8 path) {
 
   if (rule->kind == FLOW_PASS)
     return TC_ACT_UNSPEC;
-  if (__builtin_expect(rule->tag != f.tag || rule->vid != vid, 0) &&
+  if (__builtin_expect(rule->tag != TAG_KEEP, 0) &&
       retag(skb, &f, rule->tag, rule->vid))
     return TC_ACT_UNSPEC;
   return bpf_redirect(rule->target_port,
