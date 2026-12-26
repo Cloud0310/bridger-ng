@@ -237,7 +237,7 @@ static void apply_link(struct device *d, bool added, bool was_bridge,
         recheck_config(&devices[i]);
   }
   if (was_bridge || old_master || affects_offload(d))
-    flow_recheck_offload();
+    offload_recheck();
 }
 
 void topology_begin(void) {
@@ -278,7 +278,7 @@ void topology_config_changed(void) {
       changed = true;
   /* A DSA conduit can be blacklisted independently of its user ports. */
   if (changed)
-    flow_recheck_offload();
+    offload_recheck();
 }
 
 void topology_stop(void) {
@@ -587,7 +587,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
       bool recheck = affects_offload(d);
       remove_device(d);
       if (recheck)
-        flow_recheck_offload();
+        offload_recheck();
     }
     return 0;
   }
@@ -674,7 +674,7 @@ static int update_link(struct nlmsghdr *msg, bool dump) {
   if (changed)
     apply_link(d, added, was_bridge, old_master);
   else if (hardware && affects_offload(d))
-    flow_recheck_offload();
+    offload_recheck();
   return 0;
 }
 

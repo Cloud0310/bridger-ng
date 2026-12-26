@@ -29,5 +29,4 @@ void flow_fdb_event(const struct fdb_result *result);
 void flow_invalidate(struct dev_ref ref);
 void flow_local_changed(bool tx, bool rx);
 void flow_flush(void);
-void flow_recheck_offload(void);
 void flow_stop(void);

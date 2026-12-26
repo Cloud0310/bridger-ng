@@ -216,6 +216,9 @@ void offload_remove(unsigned int slot) {
 }
 
 void offload_recheck(void) {
+  if (!netlink_ready())
+    return;
+
   for_each_flow_slot(i, w, active_rules[w] | blocked_rules[w]) {
     struct rule *r = &rules[i];
     struct device *rx = path(flow_decision(i), r->user_port);

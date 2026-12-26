@@ -95,11 +95,6 @@ static bool decide(const struct decision *d, struct bridger_offload_flow *out) {
   return true;
 }
 
-void flow_recheck_offload(void) {
-  if (netlink_ready())
-    offload_recheck();
-}
-
 /* Only port sources were verified against the FDB. Both endpoints stay
  * valid until flow_fdb_event() retires the decision. */
 static bool endpoint(const struct decision *d, const uint8_t *mac,
