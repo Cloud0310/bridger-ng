@@ -7,11 +7,7 @@ static unsigned int used, accelerated;
 
 bool flow_active(void) { return used != 0; }
 
-const struct decision *flow_decision(unsigned int slot) {
-  if (slot >= ARRAY_SIZE(slots) || !(active[slot / 64] & flow_bit(slot)))
-    return NULL;
-  return &slots[slot];
-}
+const struct decision *flow_decision(unsigned int slot) { return &slots[slot]; }
 
 static void retire(unsigned int slot) {
   /* Offload removal still needs this decision to unblock conflicting rules. */

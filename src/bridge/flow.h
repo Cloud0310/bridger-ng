@@ -23,6 +23,7 @@ static inline uint64_t flow_bit(unsigned int slot) {
          bits_ &= (bits_ - 1) & (mask))
 
 bool flow_active(void);
+/* Only active slots have a decision. */
 const struct decision *flow_decision(unsigned int slot);
 void flow_candidate(const struct bridger_flow_key *key);
 void flow_fdb_event(const struct fdb_result *result);
