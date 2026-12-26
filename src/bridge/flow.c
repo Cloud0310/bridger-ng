@@ -124,9 +124,6 @@ void flow_candidate(const struct bridger_flow_key *key) {
   bool full = used == ARRAY_SIZE(slots);
 
   if (accelerated == ARRAY_SIZE(slots) || !netlink_ready() ||
-      key->vid >= VID_MASK || key->path > PATH_TX ||
-      ((key->src[0] | key->dest[0]) & 1) ||
-      !memcmp(key->src, key->dest, ETH_ALEN) ||
       (key->path == PATH_TX && !bridge_local_tx))
     return;
 
