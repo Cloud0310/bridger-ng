@@ -50,11 +50,12 @@ struct device *device_get(uint32_t ifindex);
 struct device *device_resolve(struct dev_ref ref);
 struct device *device_bridge(const struct device *dev); /* self for bridge */
 bool device_same_switch(const struct device *a, const struct device *b);
-int device_vid(const struct device *dev, const struct bridger_flow_key *key);
-int device_output(const struct device *dev, uint16_t vid,
-                  const struct bridger_flow_key *key,
-                  struct bridger_offload_flow
-                      *action); /* set output tag/vid, negative on invalid */
+int device_vid(const struct device *br, const struct device *dev,
+               const struct bridger_flow_key *key);
+/* Set the output tag and VID if the port admits this VLAN. */
+bool device_output(const struct device *dev, uint16_t vid,
+                   const struct bridger_flow_key *key,
+                   struct bridger_offload_flow *action);
 void topology_begin(void);
 int topology_message(struct nlmsghdr *msg, bool dump);
 void topology_ready(void);

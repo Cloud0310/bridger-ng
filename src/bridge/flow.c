@@ -57,42 +57,34 @@ static bool forwarding(const struct device *dev) {
          (dev->bridge || (dev->port_forwarding && !dev->locked));
 }
 
-/* Failure means the observations no longer describe this frame. Otherwise
- * the zero action is a cacheable decision to leave forwarding to Linux. */
-static bool decide(const struct decision *d, struct bridger_offload_flow *out) {
+/* Cache FLOW_PASS when forwarding should stay with Linux. */
+static struct bridger_offload_flow decide(const struct decision *d,
+                                          const struct device *br,
+                                          const struct device *src,
+                                          const struct device *dst) {
   const struct bridger_flow_key *key = &d->key;
-  struct device *br = device_resolve(d->bridge);
-  struct device *src = device_resolve(d->src);
-  struct device *dst = device_resolve(d->dst);
-  struct bridger_offload_flow action = {};
+  struct bridger_offload_flow action = {.kind = FLOW_PASS};
 
-  if (!br || !src || !dst || !br->bridge || device_bridge(src) != br ||
-      device_bridge(dst) != br || device_vid(src, key) != d->vid)
-    return false;
-
-  if (br->blacklisted || !br->up || !forwarding(src))
-    return true;
+  if (!br->up || !forwarding(src))
+    return action;
   if (src == br && memcmp(key->src, br->addr, ETH_ALEN))
-    return true;
+    return action;
 
   if (d->local) {
     if (src == br || !bridge_local_rx || memcmp(key->dest, br->addr, ETH_ALEN))
-      return true;
+      return action;
     dst = br;
-    action.kind = FLOW_LOCAL;
-  } else {
-    if ((src->isolated && dst->isolated) ||
-        (src == dst && !src->hairpin_mode) ||
-        (src != dst && device_same_switch(src, dst)))
-      return true;
-    action.kind = FLOW_REDIRECT;
+  } else if ((src->isolated && dst->isolated) ||
+             (src == dst && !src->hairpin_mode) ||
+             (src != dst && device_same_switch(src, dst))) {
+    return action;
   }
 
-  if (!forwarding(dst) || device_output(dst, d->vid, key, &action) < 0)
-    return true;
+  if (!forwarding(dst) || !device_output(dst, d->vid, key, &action))
+    return action;
+  action.kind = d->local ? FLOW_LOCAL : FLOW_REDIRECT;
   action.target_port = dst->id.ifindex;
-  *out = action;
-  return true;
+  return action;
 }
 
 /* Only port sources were verified against the FDB. Both endpoints stay
@@ -127,13 +119,14 @@ void flow_candidate(const struct bridger_flow_key *key) {
       (key->path == PATH_TX && !bridge_local_tx))
     return;
 
+  /* Synchronous FDB queries don't dispatch topology notifications. */
   struct device *src = device_get(key->ifindex);
   if (!src || src->bridge != (key->path == PATH_TX) || src->blacklisted)
     return;
   struct device *br = device_bridge(src);
   if (!br || br->blacklisted)
     return;
-  int vid = device_vid(src, key);
+  int vid = device_vid(br, src, key);
   if (vid < 0)
     return;
 
@@ -167,15 +160,17 @@ void flow_candidate(const struct bridger_flow_key *key) {
   if (!netlink_notices_empty())
     return;
 
+  struct device *dst = device_resolve(dst_fdb.port);
+  if (!dst || device_bridge(dst) != br)
+    return;
+
   struct decision d = {.key = *key,
                        .bridge = br->id,
                        .src = src->id,
                        .dst = dst_fdb.port,
                        .vid = vid,
                        .local = dst_fdb.local};
-  struct bridger_offload_flow action = {};
-  if (!decide(&d, &action))
-    return;
+  struct bridger_offload_flow action = decide(&d, br, src, dst);
   bool fast = action.kind != FLOW_PASS;
   if (full) {
     if (!fast)

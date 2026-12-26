@@ -90,12 +90,11 @@ static bool device_vlan_upper(const struct device *dev, uint16_t vid) {
   return false;
 }
 
-int device_vid(const struct device *dev, const struct bridger_flow_key *key) {
-  struct device *br = device_bridge(dev);
-
+int device_vid(const struct device *br, const struct device *dev,
+               const struct bridger_flow_key *key) {
   /* MST can change per-VLAN forwarding without a VLANDB member event.
    * We cannot safely cache a decision on such a bridge. */
-  if (!br || br->mst || !bridge_vlan_supported(br) || dev->vlan_tunnel)
+  if (br->mst || !bridge_vlan_supported(br) || dev->vlan_tunnel)
     return -1;
   /* After TC, VLAN uppers get first claim. */
   if (key->path == PATH_PORT && key->tag && device_vlan_upper(dev, key->vid))
@@ -108,25 +107,22 @@ int device_vid(const struct device *dev, const struct bridger_flow_key *key) {
   return device_vlan(dev, vid) ? vid : -1;
 }
 
-int device_output(const struct device *dev, uint16_t vid,
-                  const struct bridger_flow_key *key,
-                  struct bridger_offload_flow *action) {
-  struct device *br = device_bridge(dev);
-
-  if (!br || !bridge_vlan_supported(br) || dev->vlan_tunnel)
-    return -1;
-  if (!br->vlan_enabled) {
+bool device_output(const struct device *dev, uint16_t vid,
+                   const struct bridger_flow_key *key,
+                   struct bridger_offload_flow *action) {
+  /* Only VLAN-unaware bridges have an effective VID of zero. */
+  if (!vid) {
     action->tag = key->tag;
     action->vid = key->vid;
-    return 0;
+    return true;
   }
 
   const struct vlan *v = device_vlan(dev, vid);
   if (!v)
-    return -1;
+    return false;
   action->tag = v->flags & UNTAG ? TAG_NONE : TAG_Q;
   action->vid = action->tag ? vid : 0;
-  return 0;
+  return true;
 }
 
 static struct device *discover(uint32_t ifindex) {
