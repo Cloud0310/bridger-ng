@@ -33,8 +33,6 @@
               __LINE__ __VA_OPT__(, ) __VA_ARGS__);                            \
   } while (0)
 
-extern bool stopping;
-
 static inline uint64_t now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);

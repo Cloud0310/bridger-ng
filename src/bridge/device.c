@@ -194,14 +194,12 @@ static void remove_device(struct device *d) {
   uint32_t index = d->id.ifindex;
 
   /* During snapshot reconciliation topology_begin() already flushed flows. */
-  if (!stopping && !syncing) {
+  if (!syncing) {
     invalidate_lower(vlan_demux_lower(d));
     flow_invalidate(d->id);
   }
   free(d->vlans);
   *d = devices[--count];
-  if (stopping)
-    return;
 
   for (size_t i = 0; i < count; i++) {
     struct device *child = &devices[i];
@@ -278,11 +276,12 @@ void topology_config_changed(void) {
 }
 
 void topology_stop(void) {
-  while (count)
-    remove_device(&devices[count - 1]);
+  flow_flush();
+  for (size_t i = 0; i < count; i++) {
+    hooks_update(&devices[i], false);
+    free(devices[i].vlans);
+  }
   free(devices);
-  devices = NULL;
-  capacity = 0;
 }
 
 /* VLANDB may span multiple messages. Apply each message to a private

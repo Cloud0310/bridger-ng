@@ -2,8 +2,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
-bool stopping;
-
 /* Abstract Unix socket lifetime matches the daemon and its network namespace.
  * A second writer must not treat an active daemon's TC filters as orphans. */
 static int take_ownership(void) {
@@ -21,16 +19,6 @@ static int take_ownership(void) {
     return error;
   }
   return fd;
-}
-
-static void shutdown_paths(void) {
-  stopping = true;
-  flow_flush();
-  hooks_stop();
-  netlink_stop();
-  topology_stop();
-  offload_stop();
-  flow_stop();
 }
 
 int main(int argc, char **argv) {
@@ -68,7 +56,7 @@ int main(int argc, char **argv) {
     bridger_ubus_init();
     uloop_run();
     bridger_ubus_stop();
-    shutdown_paths();
+    netlink_stop();
   }
   bridger_bpf_stop();
   if (err)

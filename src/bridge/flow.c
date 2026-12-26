@@ -43,11 +43,6 @@ void flow_flush(void) {
   for_each_flow_slot(i, w, active[w]) { retire(i); }
 }
 
-void flow_stop(void) {
-  memset(active, 0, sizeof(active));
-  used = accelerated = 0;
-}
-
 static bool forwarding(const struct device *dev) {
   return dev->up && dev->carrier && !dev->blacklisted && !dev->vlan_tunnel &&
          (dev->bridge || (dev->port_forwarding && !dev->locked));

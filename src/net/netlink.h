@@ -10,5 +10,4 @@ int netlink_get(struct nl_msg *msg, void (*cb)(struct nlmsghdr *, void *),
 bool netlink_notices_empty(void);
 int netlink_init(void);
 bool netlink_ready(void);
-void netlink_resync(void);
 void netlink_stop(void);

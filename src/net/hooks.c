@@ -114,12 +114,3 @@ void hooks_cleanup_orphans(void) {
     }
   }
 }
-
-void hooks_stop(void) {
-  size_t count;
-  struct device *devices = device_list(&count);
-
-  for (size_t i = 0; i < count; i++)
-    if (devices[i].hooks.attached)
-      hooks_update(&devices[i], false);
-}

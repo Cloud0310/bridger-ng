@@ -227,8 +227,3 @@ void offload_recheck(void) {
       offload_install(i);
   }
 }
-
-void offload_stop(void) {
-  memset(active_rules, 0, sizeof(active_rules));
-  memset(blocked_rules, 0, sizeof(blocked_rules));
-}

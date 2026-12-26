@@ -240,11 +240,9 @@ int netlink_get(struct nl_msg *msg, void (*cb)(struct nlmsghdr *, void *),
   return request(msg, REQUEST_GET, cb, ctx, buf, sizeof(buf));
 }
 
-bool netlink_ready(void) { return ready && !stopping; }
+bool netlink_ready(void) { return ready; }
 
-void netlink_resync(void) {
-  if (stopping)
-    return;
+static void netlink_resync(void) {
   int delay = ready ? 0 : 50;
   ready = false;
   uloop_timeout_set(&timer, delay);
@@ -264,8 +262,6 @@ bool netlink_notices_empty(void) {
 static void notification(struct nlmsghdr *h) {
   struct ndmsg *nd = nlmsg_data(h);
 
-  if (stopping)
-    return;
   switch (h->nlmsg_type) {
   case RTM_NEWNEIGH:
   case RTM_DELNEIGH:
@@ -380,8 +376,9 @@ void netlink_stop(void) {
   ready = false;
   uloop_timeout_cancel(&timer);
   uloop_fd_delete(&notices);
+  /* Keep the command socket open until all TC rules are removed. */
+  topology_stop();
   close(notices.fd);
   close(cmd);
   nlmsg_free(outgoing);
-  outgoing = NULL;
 }
