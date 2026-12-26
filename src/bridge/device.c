@@ -129,12 +129,6 @@ int device_output(const struct device *dev, uint16_t vid,
   return 0;
 }
 
-static uint32_t next_generation(void) {
-  if (!++generation)
-    generation++;
-  return generation;
-}
-
 static struct device *discover(uint32_t ifindex) {
   if (count == capacity) {
     size_t n = capacity ? capacity * 2 : 16;
@@ -147,7 +141,7 @@ static struct device *discover(uint32_t ifindex) {
   }
 
   struct device *d = &devices[count++];
-  *d = (struct device){.id = {ifindex, next_generation()}};
+  *d = (struct device){.id = {ifindex, ++generation}};
   return d;
 }
 
@@ -247,7 +241,7 @@ void topology_ready(void) {
   for (size_t i = 0; i < count; i++) {
     struct device *d = &devices[i];
     bool was_attached = d->hooks.attached;
-    d->id.generation = next_generation();
+    d->id.generation = ++generation;
     d->hooks = (struct hook_state){};
     update_device(d, NEW_DEVICE);
     if (was_attached && !d->hooks.attached) {
