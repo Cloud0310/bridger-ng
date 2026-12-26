@@ -16,7 +16,7 @@
 static struct nl_msg *tc_message(int type, int flags, struct tcmsg *tc,
                                  const char *kind) {
   struct nl_msg *msg = netlink_message(type, flags, tc, sizeof(*tc));
-  if (!msg || (kind && nla_put_string(msg, TCA_KIND, kind)))
+  if (!msg || nla_put_string(msg, TCA_KIND, kind))
     return NULL;
   return msg;
 }
