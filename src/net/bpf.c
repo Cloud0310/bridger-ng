@@ -27,16 +27,21 @@ int bpf_install(const struct bridger_flow_key *key,
   if (rule.kind != FLOW_PASS && rule.tag == key->tag && rule.vid == key->vid)
     rule.tag = TAG_KEEP;
 
-  int err = bpf_map_update_elem(flows, key, &rule, BPF_ANY);
-  if (!err)
+  /* L1 never caches hash misses. Only replacing an existing key (e.g.
+   * after a failed delete) can invalidate a cached action on insertion. */
+  int err = bpf_map_update_elem(flows, key, &rule, BPF_NOEXIST);
+  bool replace = err == -EEXIST;
+  if (replace)
+    err = bpf_map_update_elem(flows, key, &rule, BPF_ANY);
+  if (!err && replace)
     bump_gen();
   return err;
 }
 
 int bpf_remove(const struct bridger_flow_key *key) {
   int err = bpf_map_delete_elem(flows, key);
-  if (!err)
-    bump_gen();
+  /* Even an already absent key may still have an L1 entry. */
+  bump_gen();
   return err == -ENOENT ? 0 : err;
 }
 
