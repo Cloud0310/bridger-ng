@@ -8,6 +8,11 @@ enum { TAG_NONE, TAG_Q, TAG_KEEP }; /* KEEP is output-only in the BPF map. */
 enum { PATH_PORT, PATH_TX };
 enum { FLOW_PASS, FLOW_REDIRECT, FLOW_LOCAL };
 
+struct bridger_flow_state {
+  __u32 gen;
+  __u32 saturated; /* All slots accelerate: no PASS is available to evict. */
+};
+
 /* MACs in wire order, all integers in host order. */
 struct bridger_flow_key {
   __u8 dest[6], src[6];

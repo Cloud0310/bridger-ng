@@ -3,7 +3,7 @@
 static_assert(BRIDGER_OFFLOAD_FLOWS % 64 == 0);
 static struct decision slots[BRIDGER_OFFLOAD_FLOWS];
 static uint64_t active[BRIDGER_OFFLOAD_FLOWS / 64];
-static unsigned int used;
+static unsigned int used, accelerated;
 
 bool flow_active(void) { return used != 0; }
 
@@ -21,6 +21,8 @@ static void retire(unsigned int slot) {
     D("Flow removal: %s\n", strerror(-err));
   active[slot / 64] &= ~flow_bit(slot);
   used--;
+  if (slots[slot].kind != FLOW_PASS)
+    accelerated--;
 }
 
 void flow_invalidate(struct dev_ref ref) {
@@ -47,7 +49,7 @@ void flow_flush(void) {
 
 void flow_stop(void) {
   memset(active, 0, sizeof(active));
-  used = 0;
+  used = accelerated = 0;
 }
 
 static bool forwarding(const struct device *dev) {
@@ -126,7 +128,8 @@ void flow_candidate(const struct bridger_flow_key *key) {
   unsigned int slot = ARRAY_SIZE(slots);
   bool full = used == ARRAY_SIZE(slots);
 
-  if (!netlink_ready() || key->vid >= VID_MASK || key->path > PATH_TX ||
+  if (accelerated == ARRAY_SIZE(slots) || !netlink_ready() ||
+      key->vid >= VID_MASK || key->path > PATH_TX ||
       ((key->src[0] | key->dest[0]) & 1) ||
       !memcmp(key->src, key->dest, ETH_ALEN) ||
       (key->path == PATH_TX && !bridge_local_tx))
@@ -187,7 +190,8 @@ void flow_candidate(const struct bridger_flow_key *key) {
       return;
     retire(slot);
   }
-  if (bpf_install(&d.key, &action))
+  bool saturated = fast && accelerated + 1 == ARRAY_SIZE(slots);
+  if (bpf_install(&d.key, &action, saturated))
     return;
   d.kind = action.kind;
   d.out_vid = action.vid;
@@ -195,6 +199,8 @@ void flow_candidate(const struct bridger_flow_key *key) {
   slots[slot] = d;
   active[slot / 64] |= flow_bit(slot);
   used++;
+  if (fast)
+    accelerated++;
   if (d.kind == FLOW_REDIRECT)
     offload_install(slot);
 }

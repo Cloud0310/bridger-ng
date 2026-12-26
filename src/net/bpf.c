@@ -1,17 +1,18 @@
 #include "bridger.h"
 #include <fcntl.h>
 
-static int flows = -1, reports = -1, gen_map = -1;
-static uint32_t flow_gen = 1;
+static int flows = -1, reports = -1, state_map = -1;
+static struct bridger_flow_state state = {.gen = 1};
 static int port_fd = -1, tx_fd = -1;
 static struct ring_buffer *ring;
 static struct uloop_fd reader;
 
-static void bump_gen(void) {
+static void publish_state(bool invalidate, bool saturated) {
   const uint32_t zero = 0;
-  if (!++flow_gen)
-    flow_gen = 1;
-  if (bpf_map_update_elem(gen_map, &zero, &flow_gen, BPF_ANY)) {
+  if (invalidate && !++state.gen)
+    state.gen = 1;
+  state.saturated = saturated;
+  if (bpf_map_update_elem(state_map, &zero, &state, BPF_ANY)) {
     /* Do not leave hooks running with stale forwarding decisions. */
     fprintf(stderr, "bridger-ng: flow cache invalidation: %s\n",
             strerror(errno));
@@ -20,7 +21,7 @@ static void bump_gen(void) {
 }
 
 int bpf_install(const struct bridger_flow_key *key,
-                const struct bridger_offload_flow *action) {
+                const struct bridger_offload_flow *action, bool saturated) {
   /* The input encapsulation is fixed by the key. Resolve the no-op once,
    * without changing the explicit output tag needed by Flower. */
   struct bridger_offload_flow rule = *action;
@@ -33,15 +34,15 @@ int bpf_install(const struct bridger_flow_key *key,
   bool replace = err == -EEXIST;
   if (replace)
     err = bpf_map_update_elem(flows, key, &rule, BPF_ANY);
-  if (!err && replace)
-    bump_gen();
+  if (!err && (replace || saturated))
+    publish_state(replace, saturated);
   return err;
 }
 
 int bpf_remove(const struct bridger_flow_key *key) {
   int err = bpf_map_delete_elem(flows, key);
   /* Even an already absent key may still have an L1 entry. */
-  bump_gen();
+  publish_state(true, false);
   return err == -ENOENT ? 0 : err;
 }
 
@@ -63,14 +64,14 @@ void bridger_bpf_stop(void) {
     close(flows);
   if (reports >= 0)
     close(reports);
-  if (gen_map >= 0)
-    close(gen_map);
+  if (state_map >= 0)
+    close(state_map);
   if (port_fd >= 0)
     close(port_fd);
   if (tx_fd >= 0)
     close(tx_fd);
-  flows = reports = gen_map = port_fd = tx_fd = -1;
-  flow_gen = 1;
+  flows = reports = state_map = port_fd = tx_fd = -1;
+  state = (struct bridger_flow_state){.gen = 1};
 }
 
 /* Keep only runtime descriptors. The programs hold the caches. */
@@ -102,10 +103,10 @@ int bridger_bpf_init(void) {
     err = -ENOENT;
     bpf_object__for_each_map(map, obj) {
       if (bpf_map__is_internal(map) && strstr(bpf_map__name(map), ".data")) {
-        if (bpf_map__value_size(map) != sizeof(flow_gen))
+        if (bpf_map__value_size(map) != sizeof(state))
           err = -EINVAL;
         else
-          err = retain(&gen_map, bpf_map__fd(map));
+          err = retain(&state_map, bpf_map__fd(map));
         break;
       }
     }

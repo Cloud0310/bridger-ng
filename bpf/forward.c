@@ -26,7 +26,7 @@ struct {
 
 /* Userspace replaces the entire .data value. Keep this its only field.
  * Zero is reserved for empty per-CPU slots. */
-volatile __u32 flow_gen = 1;
+volatile struct bridger_flow_state flow_state = {.gen = 1};
 
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
@@ -195,7 +195,7 @@ static __always_inline int accelerate(struct __sk_buff *skb, __u8 path) {
 
   /* Sample before the hash lookup so a concurrent mutation cannot stamp
    * an old rule with the new generation. */
-  __u32 gen = flow_gen;
+  __u32 gen = flow_state.gen;
   struct hot_flow *hot = bpf_map_lookup_elem(&hot_flows, &idx);
   const struct bridger_offload_flow *rule;
   if (hot && hot->gen == gen && hot->key.ifindex == ifindex &&
@@ -212,7 +212,8 @@ static __always_inline int accelerate(struct __sk_buff *skb, __u8 path) {
     __builtin_memcpy(&key, eth, ETH_ALEN * 2);
     rule = bpf_map_lookup_elem(&offload_flows, &key);
     if (!rule) {
-      if (vid == VID_MASK || !__builtin_memcmp(key.src, key.dest, ETH_ALEN))
+      if (flow_state.saturated || vid == VID_MASK ||
+          !__builtin_memcmp(key.src, key.dest, ETH_ALEN))
         return TC_ACT_UNSPEC;
       discover(&key);
       return TC_ACT_UNSPEC;
