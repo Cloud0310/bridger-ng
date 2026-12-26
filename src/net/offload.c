@@ -26,7 +26,7 @@ static uint32_t next_handle;
 /* The bridge decision already checked forwarding, isolation and VLAN
  * membership. Submit that decision, not a prediction of driver support. */
 static struct device *path(const struct decision *d, bool user_port) {
-  if (d->action.kind != FLOW_REDIRECT || d->key.path != PATH_PORT)
+  if (d->kind != FLOW_REDIRECT || d->key.path != PATH_PORT)
     return NULL;
 
   struct device *br = device_resolve(d->bridge);
@@ -89,14 +89,14 @@ static int flower(struct nl_msg *msg, const struct rule *r,
   if (!actions)
     return -ENOMEM;
   /* Always strip a switch-added PVID, even before a user-port PUSH. */
-  if ((pvid || (d->key.tag && !d->action.tag)) &&
+  if ((pvid || (d->key.tag && !d->out_tag)) &&
       vlan_action(msg, index++, TCA_VLAN_ACT_POP, 0))
     return -ENOMEM;
-  if (d->action.tag) {
+  if (d->out_tag) {
     /* MODIFY preserves priority for real tagged input. MTK builds output
      * encapsulation from actions, so always express the output VID. */
     int op = d->key.tag ? TCA_VLAN_ACT_MODIFY : TCA_VLAN_ACT_PUSH;
-    if (vlan_action(msg, index++, op, d->action.vid))
+    if (vlan_action(msg, index++, op, d->out_vid))
       return -ENOMEM;
   }
   if (!(act = nla_nest_start(msg, index)) ||

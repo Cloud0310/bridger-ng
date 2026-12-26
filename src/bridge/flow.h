@@ -2,10 +2,12 @@
 
 struct decision {
   struct bridger_flow_key key;
-  struct bridger_offload_flow action;
   struct dev_ref bridge, src, dst;
-  uint16_t vid;
-  bool local; /* FDB-local destination even when RX is disabled (FLOW_PASS). */
+  /* Keep the effective VID separate from wire VIDs. A local FDB result
+   * still depends on RX policy when the decision is FLOW_PASS. */
+  uint16_t vid : 12, local : 1;
+  /* Flower needs encapsulation, not a second copy of the target ifindex. */
+  uint16_t out_vid : 12, out_tag : 1, kind : 2;
 };
 
 static inline uint64_t flow_bit(unsigned int slot) {

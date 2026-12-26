@@ -57,7 +57,7 @@ static bool forwarding(const struct device *dev) {
 
 /* Failure means the observations no longer describe this frame. Otherwise
  * the zero action is a cacheable decision to leave forwarding to Linux. */
-static bool decide(struct decision *d) {
+static bool decide(const struct decision *d, struct bridger_offload_flow *out) {
   const struct bridger_flow_key *key = &d->key;
   struct device *br = device_resolve(d->bridge);
   struct device *src = device_resolve(d->src);
@@ -89,7 +89,7 @@ static bool decide(struct decision *d) {
   if (!forwarding(dst) || device_output(dst, d->vid, key, &action) < 0)
     return true;
   action.target_port = dst->id.ifindex;
-  d->action = action;
+  *out = action;
   return true;
 }
 
@@ -148,7 +148,7 @@ void flow_candidate(const struct bridger_flow_key *key) {
     if (!memcmp(key, &f->key, sizeof(*key)))
       return;
     /* Only a full table may trade a cached PASS for acceleration. */
-    if (full && f->action.kind == FLOW_PASS)
+    if (full && f->kind == FLOW_PASS)
       slot = i;
 
     if (f->vid != vid || !same_dev(f->bridge, br->id))
@@ -178,19 +178,24 @@ void flow_candidate(const struct bridger_flow_key *key) {
                        .dst = dst_fdb.port,
                        .vid = vid,
                        .local = dst_fdb.local};
-  if (!decide(&d))
+  struct bridger_offload_flow action = {};
+  if (!decide(&d, &action))
     return;
+  bool fast = action.kind != FLOW_PASS;
   if (full) {
-    if (d.action.kind == FLOW_PASS)
+    if (!fast)
       return;
     retire(slot);
   }
-  if (bpf_install(&d.key, &d.action))
+  if (bpf_install(&d.key, &action))
     return;
+  d.kind = action.kind;
+  d.out_vid = action.vid;
+  d.out_tag = action.tag;
   slots[slot] = d;
   active[slot / 64] |= flow_bit(slot);
   used++;
-  if (d.action.kind == FLOW_REDIRECT)
+  if (d.kind == FLOW_REDIRECT)
     offload_install(slot);
 }
 
