@@ -20,6 +20,7 @@ static inline uint64_t flow_bit(unsigned int slot) {
          bits_ && (i = w * 64 + __builtin_ctzll(bits_), true);                 \
          bits_ &= (bits_ - 1) & (mask))
 
+bool flow_active(void);
 const struct decision *flow_decision(unsigned int slot);
 void flow_candidate(const struct bridger_flow_key *key);
 void flow_fdb_event(const struct fdb_result *result);

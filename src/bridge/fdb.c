@@ -48,7 +48,7 @@ static bool parse_fdb(struct nlmsghdr *msg, struct fdb_result *r) {
 void fdb_event(struct nlmsghdr *msg) {
   struct fdb_result r = {};
 
-  if (parse_fdb(msg, &r) && !(r.mac[0] & 1))
+  if (flow_active() && parse_fdb(msg, &r) && !(r.mac[0] & 1))
     flow_fdb_event(&r);
 }
 

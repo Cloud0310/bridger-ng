@@ -5,6 +5,8 @@ static struct decision slots[BRIDGER_OFFLOAD_FLOWS];
 static uint64_t active[BRIDGER_OFFLOAD_FLOWS / 64];
 static unsigned int used;
 
+bool flow_active(void) { return used != 0; }
+
 const struct decision *flow_decision(unsigned int slot) {
   if (slot >= ARRAY_SIZE(slots) || !(active[slot / 64] & flow_bit(slot)))
     return NULL;
