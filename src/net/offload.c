@@ -26,9 +26,6 @@ static uint32_t next_handle;
 /* The bridge decision already checked forwarding, isolation and VLAN
  * membership. Submit that decision, not a prediction of driver support. */
 static struct device *path(const struct decision *d, bool user_port) {
-  if (d->kind != FLOW_REDIRECT || d->key.path != PATH_PORT)
-    return NULL;
-
   struct device *br = device_resolve(d->bridge);
   struct device *in = device_resolve(d->src), *out = device_resolve(d->dst);
   if (!br || !in || !out)

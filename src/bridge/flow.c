@@ -188,7 +188,7 @@ void flow_candidate(const struct bridger_flow_key *key) {
   used++;
   if (fast)
     accelerated++;
-  if (d.kind == FLOW_REDIRECT)
+  if (d.kind == FLOW_REDIRECT && key->path == PATH_PORT)
     offload_install(slot);
 }
 
