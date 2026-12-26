@@ -15,14 +15,9 @@
 
 static struct nl_msg *tc_message(int type, int flags, struct tcmsg *tc,
                                  const char *kind) {
-  struct nl_msg *msg = nlmsg_alloc_simple(type, flags);
-  if (!msg)
+  struct nl_msg *msg = netlink_message(type, flags, tc, sizeof(*tc));
+  if (!msg || (kind && nla_put_string(msg, TCA_KIND, kind)))
     return NULL;
-  if (nlmsg_append(msg, tc, sizeof(*tc), NLMSG_ALIGNTO) ||
-      (kind && nla_put_string(msg, TCA_KIND, kind))) {
-    nlmsg_free(msg);
-    return NULL;
-  }
   return msg;
 }
 
@@ -66,10 +61,8 @@ static int attach(struct device *dev, struct tcmsg *tc) {
   if (!opts || nla_put_u32(msg, TCA_BPF_FD, bpf_hook_fd(dev->bridge)) ||
       nla_put_string(msg, TCA_BPF_NAME, FILTER_NAME) ||
       nla_put_u32(msg, TCA_BPF_FLAGS, TCA_BPF_FLAG_ACT_DIRECT) ||
-      nla_put_u32(msg, TCA_BPF_FLAGS_GEN, TCA_CLS_FLAGS_SKIP_HW)) {
-    nlmsg_free(msg);
+      nla_put_u32(msg, TCA_BPF_FLAGS_GEN, TCA_CLS_FLAGS_SKIP_HW))
     return -ENOMEM;
-  }
   nla_nest_end(msg, opts);
   return netlink_do(msg);
 }

@@ -11,6 +11,7 @@
 
 static struct uloop_fd notices;
 static int cmd;
+static struct nl_msg *outgoing;
 static uint32_t port, seq;
 static bool ready, orphans_cleaned;
 
@@ -143,6 +144,22 @@ static int ack_error(struct nlmsghdr *h) {
   return ack->error;
 }
 
+/* The largest request is Flower with an IFNAMSIZ name, tagged match,
+ * POP, PUSH and mirred (304 bytes on Linux 6.12). Replies and dumps use
+ * separate buffers. sendto() finishes before any reply callback runs. */
+struct nl_msg *netlink_message(int type, int flags, void *header, size_t size) {
+  if (!outgoing) {
+    outgoing = nlmsg_alloc_size(384);
+    if (!outgoing)
+      return NULL;
+  }
+  *nlmsg_hdr(outgoing) = (struct nlmsghdr){
+      .nlmsg_len = NLMSG_HDRLEN, .nlmsg_type = type, .nlmsg_flags = flags};
+  if (nlmsg_append(outgoing, header, size, NLMSG_ALIGNTO))
+    return NULL;
+  return outgoing;
+}
+
 static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
                    int (*dump)(struct nlmsghdr *, void *), void *ctx, void *buf,
                    size_t size) {
@@ -166,7 +183,6 @@ static int request(struct nl_msg *msg, void (*get)(struct nlmsghdr *, void *),
     error = -errno;
   else if ((size_t)n != h->nlmsg_len)
     error = -EIO;
-  nlmsg_free(msg);
   if (error)
     return error;
 
@@ -322,14 +338,8 @@ static int sync_reply(struct nlmsghdr *h, void *ctx) {
 }
 
 static int dump_topology(int type, void *data, size_t size) {
-  struct nl_msg *msg = nlmsg_alloc_simple(type, 0);
-  if (!msg)
-    return -ENOMEM;
-  if (nlmsg_append(msg, data, size, NLMSG_ALIGNTO)) {
-    nlmsg_free(msg);
-    return -ENOMEM;
-  }
-  return netlink_dump(msg, sync_reply, NULL);
+  struct nl_msg *msg = netlink_message(type, 0, data, size);
+  return msg ? netlink_dump(msg, sync_reply, NULL) : -ENOMEM;
 }
 
 static void sync_topology(struct uloop_timeout *t) {
@@ -377,4 +387,6 @@ void netlink_stop(void) {
   uloop_fd_delete(&notices);
   close(notices.fd);
   close(cmd);
+  nlmsg_free(outgoing);
+  outgoing = NULL;
 }

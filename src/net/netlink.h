@@ -1,7 +1,9 @@
 #pragma once
 
 struct nl_msg;
-/* All three operations consume msg, including on error. */
+/* Borrowed until the next command. Build and submit synchronously; do
+ * not free the message, even on a construction error. */
+struct nl_msg *netlink_message(int type, int flags, void *header, size_t size);
 int netlink_do(struct nl_msg *msg);
 int netlink_get(struct nl_msg *msg, void (*cb)(struct nlmsghdr *, void *),
                 void *ctx);

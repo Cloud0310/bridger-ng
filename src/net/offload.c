@@ -120,16 +120,12 @@ static int filter(const struct rule *r, const struct decision *d) {
       .tcm_parent = INGRESS,
       .tcm_info = FILTER,
   };
-  struct nl_msg *msg = nlmsg_alloc_simple(add ? RTM_NEWTFILTER : RTM_DELTFILTER,
-                                          add ? NLM_F_CREATE | NLM_F_EXCL : 0);
-  if (!msg)
+  struct nl_msg *msg =
+      netlink_message(add ? RTM_NEWTFILTER : RTM_DELTFILTER,
+                      add ? NLM_F_CREATE | NLM_F_EXCL : 0, &tc, sizeof(tc));
+  if (!msg || nla_put_u32(msg, TCA_CHAIN, 0) ||
+      nla_put_string(msg, TCA_KIND, "flower") || (add && flower(msg, r, d)))
     return -ENOMEM;
-  if (nlmsg_append(msg, &tc, sizeof(tc), NLMSG_ALIGNTO) ||
-      nla_put_u32(msg, TCA_CHAIN, 0) ||
-      nla_put_string(msg, TCA_KIND, "flower") || (add && flower(msg, r, d))) {
-    nlmsg_free(msg);
-    return -ENOMEM;
-  }
   return netlink_do(msg);
 }
 

@@ -59,18 +59,15 @@ static void query_reply(struct nlmsghdr *msg, void *ctx) {
 bool fdb_query(struct dev_ref bridge, uint16_t vid, const uint8_t *mac,
                struct fdb_result *out) {
   struct ndmsg nd = {.ndm_family = AF_BRIDGE};
-  struct nl_msg *msg = nlmsg_alloc_simple(RTM_GETNEIGH, 0);
+  struct nl_msg *msg = netlink_message(RTM_GETNEIGH, 0, &nd, sizeof(nd));
   if (!msg)
     return false;
 
   /* rtnl_fdb_get() takes either a master or a port, never both. */
-  if (nlmsg_append(msg, &nd, sizeof(nd), NLMSG_ALIGNTO) < 0 ||
-      nla_put(msg, NDA_LLADDR, ETH_ALEN, mac) < 0 ||
+  if (nla_put(msg, NDA_LLADDR, ETH_ALEN, mac) < 0 ||
       (vid && nla_put_u16(msg, NDA_VLAN, vid) < 0) ||
-      nla_put_u32(msg, NDA_MASTER, bridge.ifindex) < 0) {
-    nlmsg_free(msg);
+      nla_put_u32(msg, NDA_MASTER, bridge.ifindex) < 0)
     return false;
-  }
 
   *out = (struct fdb_result){};
   return !netlink_get(msg, query_reply, out) && out->port.ifindex &&
